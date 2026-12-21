@@ -333,15 +333,12 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private func prepareRecordingStagingDirectory() throws -> URL {
-        guard let applicationSupportDirectory = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else {
+        let stagingDirectory: URL
+        do {
+            stagingDirectory = try AppDataPaths.inProgressDirectory()
+        } catch {
             throw OutputDirectoryPreparationError.destinationUnavailable
         }
-        let stagingDirectory = applicationSupportDirectory
-            .appendingPathComponent("MeetingScribe", isDirectory: true)
-            .appendingPathComponent("InProgress", isDirectory: true)
         try prepareOutputDirectory(stagingDirectory)
         return stagingDirectory
     }

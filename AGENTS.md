@@ -28,7 +28,8 @@ xcode-build-server config -project MeetingScribe.xcodeproj -scheme "MeetingScrib
 ### 複数ワークツリー運用時の注意
 
 - Debug アプリの起動や `scripts/check_update_settings_sync.swift` の実行では、`open -b` や他ワークツリーの DerivedData を拾わないよう、自ワークツリーの `build_root`（`buildServer.json` または `xcodebuild -showBuildSettings` で確認）配下の `Build/Products/Debug/MeetingScribe Dev.app` を明示指定する
-- `~/Library/Application Support/MeetingScribe/`（`PipelineJobs`・`RecordingHistory`・`InProgress`・`WhisperModels`）、`UserDefaults`（`com.shu-pf.MeetingScribe.dev`）、Keychain（`com.shu-pf.MeetingScribe.elevenlabs`）、ローカル Ollama（`http://localhost:11434`）はワークツリー間（一部は Release 版とも）で共有されるため、Debug アプリの起動・GUI 動作確認や実 Ollama を使う検証は複数ワークツリーで同時実行せず直列で行う
+- Debug ビルドの可変データ（`PipelineJobs`・`RecordingHistory`・`InProgress`・`Logs`）は `~/Library/Application Support/MeetingScribe-Dev/` へ分離しており、製品版 Release（`~/Library/Application Support/MeetingScribe/`）には干渉しない（一時領域 `TranscriptionTemp` も同様に `MeetingScribe-Dev/` へ分離）。一方、`~/Library/Application Support/MeetingScribe/WhisperModels/`、Keychain（`com.shu-pf.MeetingScribe.elevenlabs`）、ローカル Ollama（`http://localhost:11434`）は Release 版と共有する
+- Debug ワークツリー間では `~/Library/Application Support/MeetingScribe-Dev/`、`UserDefaults`（`com.shu-pf.MeetingScribe.dev`）、Keychain（`com.shu-pf.MeetingScribe.elevenlabs`）、`WhisperModels`、ローカル Ollama（`http://localhost:11434`）を共有するため、Debug アプリの起動・GUI 動作確認や実 Ollama を使う検証は複数ワークツリーで同時実行せず直列で行う
 - 開発用ワークツリーには誤リリース防止のため `.env` をコピー・リンクしない
 
 ### Debug署名
@@ -111,8 +112,9 @@ Resources/        whisperバイナリ・dylib群・Silero VADモデル(build_whi
 - 「要約を作成しない」は録画開始時の値をジョブに保存し、再開時もその値に従う。オンのジョブは録画と文字起こしを `<日時>_<ジョブID先頭8桁>` の名前で保存し、要約ファイルを作らない。要約は録画履歴から既存のやり直し経路で作成する
 - 初回起動では、保存先、画面収録権限、推奨Whisperモデル、推奨要約モデルがすべて準備できるまでセットアップを完了させない。要約ステップで「要約を作成せずに文字起こしだけ使う」を選んだ場合だけ、要約モデルなしで完了できる。マイク権限は任意で、自分の声を含める録画の開始時にも要求できる
 - 要約時はOllamaからモデル固有のコンテキスト長を取得し、長文を部分要約してから段階的に統合する。ユーザーに最大コンテキスト長を設定させず、入力長超過をユーザー向けエラーにしない
-- 録画中のファイルは `~/Library/Application Support/MeetingScribe/InProgress/` に `.partial.mp4` として書き込み、正常終了後に設定済み保存先へ移動する。保存先が録画中に削除された場合は終了時に再作成する
-- 録画後処理のジョブ状態と文字起こし・要約チェックポイントは `~/Library/Application Support/MeetingScribe/PipelineJobs/` に永続化する。スリープ、アプリ終了、クラッシュ後は未完了フェーズから自動再開し、完成後に本文を含むチェックポイントを削除する
+- Application Support の保存先は `Services/AppDataPaths.swift` に集約し、Release は `~/Library/Application Support/MeetingScribe/`、Debug は可変データのみ `~/Library/Application Support/MeetingScribe-Dev/` へ分離する。大容量の `WhisperModels/` だけは Release / Debug 共通で `~/Library/Application Support/MeetingScribe/WhisperModels/` を使用する
+- 録画中のファイルは Release では `~/Library/Application Support/MeetingScribe/InProgress/`、Debug では `~/Library/Application Support/MeetingScribe-Dev/InProgress/` に `.partial.mp4` として書き込み、正常終了後に設定済み保存先へ移動する。保存先が録画中に削除された場合は終了時に再作成する
+- 録画後処理のジョブ状態と文字起こし・要約チェックポイントは Release では `~/Library/Application Support/MeetingScribe/PipelineJobs/`、Debug では `~/Library/Application Support/MeetingScribe-Dev/PipelineJobs/` に永続化する。スリープ、アプリ終了、クラッシュ後は未完了フェーズから自動再開し、完成後に本文を含むチェックポイントを削除する
 - ScreenCaptureKit録画はTCC権限が必要でCIでは実行不可。録画以外の層をテスト対象とする
 - Debugは製品名 `MeetingScribe Dev`・bundle ID `com.shu-pf.MeetingScribe.dev`、Releaseは製品名 `MeetingScribe`・bundle ID `com.shu-pf.MeetingScribe`（製品版およびTCC権限表示と区別するため分離）
 - SwiftUI + Swift 6 strict concurrency、macOS 15.0以降
