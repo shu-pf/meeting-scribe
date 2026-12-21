@@ -5,9 +5,7 @@ import Foundation
 ///
 /// 使い方: 疑似Ollamaを起動するスクリプトと組み合わせる。
 ///   python3 scripts/fake_ollama.py <port> <起動までの秒数> <生成で切断する回数> &
-///   swiftc -parse-as-library scripts/check_ollama_reconnect.swift \
-///     MeetingScribe/Services/SummaryService.swift MeetingScribe/Services/DiagnosticLogger.swift \
-///     -o /tmp/check_ollama_reconnect && /tmp/check_ollama_reconnect <port>
+///   ./scripts/run_checks.sh ollama_reconnect <port>
 @main
 struct OllamaReconnectCheck {
     static func main() async throws {

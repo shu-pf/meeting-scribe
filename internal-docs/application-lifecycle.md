@@ -123,7 +123,17 @@ flowchart TD
 5. 要約方法の選択。「Ollama（ローカル）」「ACP エージェント」「要約なし」の3択から選ぶ。Ollama選択時は起動確認と推奨モデルのダウンロード・選択を行う。ACP選択時はプリセット（Claude Code / Codex / Gemini CLI / OpenCode）またはカスタムコマンドを設定し、その場で接続テストできる。「要約なし」を選ぶと設定の「要約を作成しない」をオンにして次へ進む
 6. 設定内容の確認とセットアップ完了
 
-WhisperモデルはMeetingScribeのApplication Support配下へ保存します。要約モデルはOllamaの `POST /api/pull` をストリーミングで呼び出し、進捗を画面へ表示します。Ollamaの起動と導入済みモデルは `GET /api/tags` で確認します。Ollama本体がない場合は公式ダウンロード、Applicationsへの導入、初回起動を番号付きで案内します。インストール済みでAPIが停止している場合は、セットアップ画面からOllamaを起動できます。モデル取得時にOllamaから更新要求が返った場合は、英語のAPIエラーをそのまま表示せず、最新版の導入手順と公式ダウンロードへのリンクを日本語で表示します。
+Whisperモデルは製品版と開発版で共有する `~/Library/Application Support/MeetingScribe/WhisperModels/` 配下へ保存します。要約モデルはOllamaの `POST /api/pull` をストリーミングで呼び出し、進捗を画面へ表示します。Ollamaの起動と導入済みモデルは `GET /api/tags` で確認します。Ollama本体がない場合は公式ダウンロード、Applicationsへの導入、初回起動を番号付きで案内します。インストール済みでAPIが停止している場合は、セットアップ画面からOllamaを起動できます。モデル取得時にOllamaから更新要求が返った場合は、英語のAPIエラーをそのまま表示せず、最新版の導入手順と公式ダウンロードへのリンクを日本語で表示します。
+
+手順の進め方と設定への書き込みの判断は `InitialSetupFlow` に集めています。
+
+- 完了の操作では、保存先フォルダ・画面収録権限・文字起こしモデル・要約モデル（または「要約を作成しない」）をその場で読み直します。欠けていれば完了せず、欠けている最初のステップへ戻します。途中で再起動して保存済みのステップから再開した場合も、この確認を通ります。
+- おすすめの文字起こしモデルのファイルが既にあれば、それを選びます。Debug版と配布版はモデルの置き場所を共有し、設定は共有しないので、ファイルだけ先にあることがあります。
+- 「要約を作成しない」を選んだあとでも、おすすめの要約モデルが見つかるか取得できたら、そのモデルを選んで要約をオンに戻します。
+- モデルのダウンロードは `InitialSetupDownloads` がアプリで1つずつ持ちます。設定ウィンドウを閉じても続き、開き直した画面は同じダウンロードの進み具合を表示し、2本目を始めません。終わったときのモデルの選択は、画面が閉じていても反映します。
+- ステップの移動は画面上で即座に確定し、UserDefaultsへの書き込みは判断した順に1つずつ反映します。
+
+この設計は `specs/initial_setup.fsl` に FSL で書いています。完了したら録画できる設定がそろっていること、要約モデルが見つかったら要約がオンに戻ること、ダウンロードが同時に1本までであること、表示中のステップが保存されていることは、`fslc verify --engine induction` で証明しています。`specs/conformance/` の照合テストは、`InitialSetupFlow` と `InitialSetupDownloadGate` を仕様どおりに動かし、画面で押せない操作を直接送っても状態が変わらないことも確かめます。
 
 推奨要約モデルはGemma 4です。日本語を含む140以上の言語、長いコンテキスト、要約品質とローカル実行時の容量バランスを理由に、物理メモリ24GB以上では `gemma4:12b`（約7.6GB）、それ未満では量子化された軽量モデル `gemma4:e2b-it-qat`（約4.3GB）を選びます。
 
@@ -205,7 +215,7 @@ sequenceDiagram
 | フェーズ | 主な実装 | 責務 |
 |---|---|---|
 | 起動 | `MeetingScribeApp`、`FirstLaunchTriggerView` | メニューバー常駐、Sparkle開始、未完了なら初回必須セットアップを表示、通知権限要求 |
-| 初回設定 | `FirstLaunchGuidanceView`、`InitialSetupViewModel` | 保存先・必須の画面収録権限・任意のマイク権限を確認し、推奨Whisperモデルと要約設定（OllamaのGemma 4 / ACPエージェント / 要約なし）が整うまで完了を許可しない |
+| 初回設定 | `FirstLaunchGuidanceView`、`InitialSetupViewModel`、`InitialSetupFlow` | 保存先・必須の画面収録権限・任意のマイク権限を確認し、推奨Whisperモデルと要約設定（OllamaのGemma 4 / ACPエージェント / 要約なし）が整うまで完了を許可しない |
 | 対象選択 | `MenuBarViewModel.loadShareableContent()` | 画面・ウィンドウ一覧の取得とUI用モデルへの変換 |
 | 録画開始前 | `MenuBarViewModel.startRecording()` | マイク設定を解決し、選択済みWhisperモデルの実ファイル、選択済み要約設定（OllamaモデルまたはACPコマンド。「要約を作成しない」がオンなら不要）、保存先、必要な権限を確認して作業ファイルのURLを準備。「要約を作成しない」の値を録画単位で保持 |
 | 録画開始 | `RecordingService.startRecording()` | マイク選択に応じたキャプチャフィルタ、解像度、SCStream、AVAssetWriterの構築 |
@@ -217,7 +227,7 @@ sequenceDiagram
 | 録画ファイル確定 | `MenuBarViewModel.finalizeRecording()` | 消えた保存先を再作成し、Application Supportの作業ファイルを設定済み保存先へ移動 |
 | 後処理 | `RecordingPipeline.processRecording()` | 全音声トラックの合成、Whisper文字起こし、OllamaまたはACPエージェントによる日本語要約（ジョブの「要約を作成しない」がオンなら省略）、チェックポイント、録画・Markdownの完成名への移動・保存 |
 | 要約の作成・やり直し | `RecordingPipeline.resummarize()`、`MenuBarViewModel.resummarize()` | 録画履歴の保存済み文字起こしから要約を作成（要約なしの録画）またはやり直し、既存ファイル名の日時部分を保ったまま会議名へ付け替え |
-| 後処理の復旧 | `PipelineJobStore`、`MenuBarViewModel` | ジョブと保存先Bookmarkを永続化し、スリープ・終了・クラッシュ後に未完了フェーズから再開 |
+| 後処理の復旧 | `PipelineJobStore`、`PipelineJobCoordinator`、`MenuBarViewModel` | ジョブと保存先Bookmarkを永続化し、スリープ・終了・クラッシュ後に未完了フェーズから再開 |
 | 録画履歴 | `RecordingHistoryStore`、`MenuBarViewModel` | 録画ごとの履歴JSONとファイルBookmarkをApplication Supportへ永続化し、保存先変更後も過去の録画を表示 |
 | UI状態と通知 | `MenuBarViewModel` | 録画・パイプライン状態、エラー表示、完了通知 |
 | 診断 | `DiagnosticLogger`、`DiagnosticLogStore` | OSLogとローカルファイルへ処理状態・エラーを記録 |
@@ -242,10 +252,11 @@ sequenceDiagram
 
 ## 録画ファイルの保存場所と確定
 
-録画中のファイルは設定済み保存先へ直接書かず、アプリのApplication Support配下へ一時保存します。
+録画中のファイルは設定済み保存先へ直接書かず、アプリのApplication Support配下（`AppDataPaths` が解決する可変データ領域）へ一時保存します。
 
 ```text
-~/Library/Application Support/MeetingScribe/InProgress/<UUID>.partial.mp4
+Release: ~/Library/Application Support/MeetingScribe/InProgress/<UUID>.partial.mp4
+Debug:   ~/Library/Application Support/MeetingScribe-Dev/InProgress/<UUID>.partial.mp4
 ```
 
 Writerの正常終了後、設定済み保存先が録画中に削除されていれば同じパスへフォルダを再作成し、作業ファイルを `recording_<日時>.mp4` として移動します。その後、録画後パイプラインが同じ出力フォルダ内で日時と会議名を含む完成名へ移動します。長時間録画を複製しないため、いずれもコピーではなくファイル移動です。
@@ -257,7 +268,8 @@ Writerの正常終了後、設定済み保存先が録画中に削除されて�
 録画履歴は現在の保存先フォルダを表示のたびに走査せず、録画後パイプラインの完了時に録画単位のJSONとして永続化します。
 
 ```text
-~/Library/Application Support/MeetingScribe/RecordingHistory/
+Release: ~/Library/Application Support/MeetingScribe/RecordingHistory/
+Debug:   ~/Library/Application Support/MeetingScribe-Dev/RecordingHistory/
 ├── Records/
 │   └── <録画ジョブID>.json
 └── legacy-output-folder-import-v1
@@ -274,7 +286,8 @@ Writerの正常終了後、設定済み保存先が録画中に削除されて�
 ジョブは開始前に `PipelineJobStore` へ保存します。保存内容はジョブID、録画パス、録画日時、録画時点で選択されていたWhisper/Ollamaモデル、要約方式（Ollama/ACP）とACPコマンド・引数・任意モデルID、録画開始時の「要約を作成しない」の値、保存先パスとSecurity-Scoped Bookmark、現在フェーズとフェーズ更新時刻です。設定が後から変更されても、未完了ジョブは録画時点のモデル・要約方式・要約の有無・保存先で再開します。「要約を作成しない」や要約方式の値を持たない旧バージョンのジョブはOllamaで要約します。
 
 ```text
-~/Library/Application Support/MeetingScribe/PipelineJobs/
+Release: ~/Library/Application Support/MeetingScribe/PipelineJobs/
+Debug:   ~/Library/Application Support/MeetingScribe-Dev/PipelineJobs/
 ├── Manifests/<ジョブID>.json
 └── Work/<ジョブID>/
     ├── transcript.txt
@@ -300,6 +313,15 @@ Writerの正常終了後、設定済み保存先が録画中に削除されて�
 
 macOSは蓋を閉じるとシステム自体がスリープするため、閉じている間の処理継続は保証しません。`NSWorkspace.willSleepNotification` を受けるとWhisperプロセス、Ollama通信、ACPエージェント（`session/cancel` 送信後にプロセス終了）をキャンセルし、ジョブを再開待ちとして永続化します。`NSWorkspace.didWakeNotification` ではキャンセル完了を待ってから同じジョブIDを1回だけ再開します。
 
+起動・一時停止・再開してよいかの判断は `PipelineJobCoordinator` に集めています。Swift の `Task` は実行1回分（Run）ごとに `MenuBarViewModel` が持ち、Coordinator が返した Run だけを起動・キャンセルします。
+
+- 同じジョブの Run は同時に1つまでです。登録中のジョブ、一時停止中、再開待ち以外のジョブは起動しません
+- スリープの通知は、一時停止中でも毎回処理します。復帰処理がキャンセル完了を待っている間に録画を止めてから再び蓋を閉じても、そのあとに始まったジョブを止めて再開待ちに戻します
+- スリープのたびに世代を進めます。復帰処理は開始時の世代を持ち、待ち終えた時点で世代が変わっていれば（待っている間に再びスリープした）一時停止を解かず、次の復帰処理に再開を任せます
+- 一時停止中（スリープ中や、復帰処理が待っている間）に録画停止・ストリームの予期しない停止・要約のやり直しで作られたジョブは、保存までは行い、実行せずに再開待ちにします。復帰処理がまとめて再開します
+
+この設計は `specs/pipeline_jobs.fsl` に FSL で書いています。二重実行しないことと、スリープ中にキャンセルされていない Run が走らないことは `fslc verify --engine induction` で証明しています。起きている間に再開待ちのジョブがいずれ起動されることは、深さ10までの有界検査で確かめています。`specs/conformance/` の照合テストは、仕様から生成したテストと、実コードをランダムに動かした軌跡の `fslc replay` で、Coordinator が仕様どおりに動くことを確かめます。
+
 アプリ終了やクラッシュで通知処理を完了できなかった場合も、起動時に `waiting`、`transcribing`、`summarizing`、`saving` のジョブをすべて再開待ちへ正規化します。`transcript.txt` があればWhisperを省略し、`summary.json` があれば要約を省略して保存から再開します。完成ファイル名も要約チェックポイント内で確定済みなので、保存中断後の再実行で別名ファイルや重複ファイルを作りません。
 
 Whisper起動中は `whisper.pid`、ACPエージェント起動中は `acp.pid`（PID・プロセスグループID・プロセス開始時刻・実体バイナリパス）をジョブ作業領域へ記録します。アプリが強制終了すると子プロセスや孫プロセスが残る場合があるため、再開時はWhisperは実行パス照合、ACPは開始時刻（マイクロ秒精度）および初期化後の実体パス照合を行ったうえでプロセスグループごと停止してから再実行します。PIDが別プロセスへ再利用されていた場合は停止しません。
@@ -317,11 +339,11 @@ Whisper起動中は `whisper.pid`、ACPエージェント起動中は `acp.pid`�
 診断ログは次の場所に保存されます。
 
 ```text
-~/Library/Application Support/MeetingScribe/Logs/<bundle-id>.log
+Release: ~/Library/Application Support/MeetingScribe/Logs/com.shu-pf.MeetingScribe.log
+Debug:   ~/Library/Application Support/MeetingScribe-Dev/Logs/com.shu-pf.MeetingScribe.dev.log
 ```
 
-- Release: `com.shu-pf.MeetingScribe.log`
-- Debug: `com.shu-pf.MeetingScribe.dev.log`
+- 保存先ディレクトリは `AppDataPaths` により Release（`MeetingScribe/Logs/`）と Debug（`MeetingScribe-Dev/Logs/`）で分離し、ファイル名も `<bundle-id>.log` とする
 - 1ファイル最大5MB
 - 3世代のバックアップを保持
 - DEBUGレベルは性能への影響を避けるためOSLogのみに出力
