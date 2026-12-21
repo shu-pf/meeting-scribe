@@ -15,12 +15,15 @@ flowchart TD
     Settings --> SetupOutput["保存先を選択"]
     SetupOutput --> SetupPermissions["必須の画面収録権限と<br/>任意のマイク権限を確認"]
     SetupPermissions --> SetupWhisper["推奨Whisperモデル<br/>large-v3-turboをダウンロード"]
-    SetupWhisper --> SetupOllama{"Ollamaが起動しているか"}
+    SetupWhisper --> SetupSummaryChoice{"要約方法の選択"}
+    SetupSummaryChoice -- Ollama --> SetupOllama{"Ollamaが起動しているか"}
     SetupOllama -- No --> OllamaGuide["Ollamaのインストール・起動を案内"]
     OllamaGuide --> SetupOllama
     SetupOllama -- Yes --> SetupSummary["Macのメモリに応じたGemma 4を<br/>Ollama APIでダウンロード"]
-    SetupSummary --> SetupComplete["両モデルを選択状態にして<br/>初期設定完了を保存"]
-    SetupOllama -. 要約を作成せずに<br/>文字起こしだけ使う .-> SetupComplete
+    SetupSummary --> SetupComplete["設定を保存して<br/>初期設定完了"]
+    SetupSummaryChoice -- ACP エージェント --> SetupACP["ACP エージェント・コマンド設定と<br/>任意の接続テスト"]
+    SetupACP --> SetupComplete
+    SetupSummaryChoice -- 要約なし --> SetupComplete
     SetupComplete --> Idle
 
     Idle --> OpenMenu["ユーザーがメニューを開く"]
@@ -30,8 +33,8 @@ flowchart TD
 
     SelectTarget --> WhisperCheck{"選択済みWhisperモデルの<br/>実ファイルがあるか<br/>(Scribe v2選択時はAPIキーがあるか)"}
     WhisperCheck -- No --> WhisperGuide["録画を無効化し<br/>モデルのダウンロードまたは<br/>APIキー保存を案内"]
-    WhisperCheck -- Yes --> SummaryModelCheck{"要約モデルが選択済みか<br/>または「要約を作成しない」か"}
-    SummaryModelCheck -- No --> SummaryModelGuide["録画を無効化し<br/>要約モデルの設定を案内"]
+    WhisperCheck -- Yes --> SummaryModelCheck{"要約設定が有効か<br/>(Ollamaモデル / ACPコマンド)<br/>または「要約を作成しない」か"}
+    SummaryModelCheck -- No --> SummaryModelGuide["録画を無効化し<br/>要約モデルまたはACP設定を案内"]
     SummaryModelCheck -- Yes --> MicPreference{"マイク設定"}
     MicPreference -- 毎回確認 --> MicDialog["自分の声を含めるか確認"]
     MicPreference -- 常に含める --> WithMic["マイクあり"]
@@ -81,24 +84,29 @@ flowchart TD
     Transcript --> SkipCheck{"ジョブの<br/>「要約を作成しない」"}
     SkipCheck -- オン --> SaveWithoutSummary["録画・文字起こしを<br/>日時＋ID先頭8桁の名前で保存"]
     SaveWithoutSummary --> Notify
-    SkipCheck -- オフ --> OllamaReady{"Ollamaが応答するか"}
+    SkipCheck -- オフ --> SummaryBackend{"ジョブの要約エンジン"}
+    SummaryBackend -- Ollama --> OllamaReady{"Ollamaが応答するか"}
     OllamaReady -- No --> OllamaWait["最大3分待つ"]
     OllamaWait --> OllamaReady
     OllamaReady -- Yes --> Summarize["Ollamaで日本語要約"]
     Summarize -. 接続切れ .-> OllamaReady
+    SummaryBackend -- ACP --> SummarizeACP["ACPエージェント(stdio JSON-RPC)で<br/>日本語要約<br/>(権限要求は自動拒否)"]
     Summarize --> SummaryCheckpoint["要約結果と完成名を<br/>チェックポイント保存"]
+    SummarizeACP --> SummaryCheckpoint
     SummaryCheckpoint --> Save["録画を完成名へ移動し<br/>文字起こし・要約を保存"]
     Save --> Notify["完了状態を表示してローカル通知"]
     Transcribe --> SystemSleep["システムスリープ"]
     Summarize --> SystemSleep
+    SummarizeACP --> SystemSleep
     SystemSleep --> Waiting["タスクをキャンセルし<br/>再開待ちとして永続化"]
     Waiting --> Wake["復帰・アプリ再起動"]
     Wake --> ResumeCheckpoint{"利用できる<br/>チェックポイント"}
     ResumeCheckpoint -- なし --> Transcribe
-    ResumeCheckpoint -- 文字起こし済み --> Summarize
+    ResumeCheckpoint -- 文字起こし済み --> SummaryBackend
     ResumeCheckpoint -- 要約済み --> Save
     Transcribe -. 失敗 .-> PipelineError["パイプライン失敗を表示・記録"]
     Summarize -. 失敗 .-> PipelineError
+    SummarizeACP -. 失敗 .-> PipelineError
     OllamaWait -. 3分応答なし .-> PipelineError
     PipelineError --> Retry["再実行ボタン"]
     Retry --> Waiting
@@ -112,7 +120,7 @@ flowchart TD
 2. 録画・文字起こし・要約の完成ファイルを置く保存先の選択
 3. 必須の画面収録権限と、任意のマイク権限の確認
 4. 推奨文字起こしモデル `large-v3-turbo` のダウンロードと選択
-5. Ollamaのインストール・起動確認、推奨要約モデルのダウンロードと選択。「要約を作成せずに文字起こしだけ使う」を選ぶと、設定の「要約を作成しない」をオンにして要約モデルなしで次へ進む
+5. 要約方法の選択。「Ollama（ローカル）」「ACP エージェント」「要約なし」の3択から選ぶ。Ollama選択時は起動確認と推奨モデルのダウンロード・選択を行う。ACP選択時はプリセット（Claude Code / Codex / Gemini CLI / OpenCode）またはカスタムコマンドを設定し、その場で接続テストできる。「要約なし」を選ぶと設定の「要約を作成しない」をオンにして次へ進む
 6. 設定内容の確認とセットアップ完了
 
 Whisperモデルは製品版と開発版で共有する `~/Library/Application Support/MeetingScribe/WhisperModels/` 配下へ保存します。要約モデルはOllamaの `POST /api/pull` をストリーミングで呼び出し、進捗を画面へ表示します。Ollamaの起動と導入済みモデルは `GET /api/tags` で確認します。Ollama本体がない場合は公式ダウンロード、Applicationsへの導入、初回起動を番号付きで案内します。インストール済みでAPIが停止している場合は、セットアップ画面からOllamaを起動できます。モデル取得時にOllamaから更新要求が返った場合は、英語のAPIエラーをそのまま表示せず、最新版の導入手順と公式ダウンロードへのリンクを日本語で表示します。
@@ -141,7 +149,7 @@ sequenceDiagram
     participant AW as AVAssetWriter
     participant PL as RecordingPipeline
     participant WH as Whisper
-    participant OL as Ollama
+    participant OL as Ollama / ACPエージェント
     participant FS as ローカルファイル
     participant LOG as DiagnosticLogger
 
@@ -153,7 +161,7 @@ sequenceDiagram
         User->>UI: 含める / 含めない
     end
     VM->>LOG: 録画開始操作とincludeMicrophone
-    VM->>VM: Whisper実ファイルと、要約モデル選択または「要約を作成しない」を再確認
+    VM->>VM: Whisper実ファイルと、要約設定（Ollama / ACP）または「要約を作成しない」を再確認
     VM->>FS: InProgress/<UUID>.partial.mp4 を準備
     VM->>RS: startRecording(stagingURL, includeMicrophone, ...)
     RS->>SC: 共有可能コンテンツ取得・ストリーム開始
@@ -207,9 +215,9 @@ sequenceDiagram
 | フェーズ | 主な実装 | 責務 |
 |---|---|---|
 | 起動 | `MeetingScribeApp`、`FirstLaunchTriggerView` | メニューバー常駐、Sparkle開始、未完了なら初回必須セットアップを表示、通知権限要求 |
-| 初回設定 | `FirstLaunchGuidanceView`、`InitialSetupViewModel`、`InitialSetupFlow` | 保存先・必須の画面収録権限・任意のマイク権限を確認し、推奨WhisperモデルとMacに応じたGemma 4を取得・選択するまで完了を許可しない。要約ステップで「要約を作成しない」を選んだ場合はGemma 4なしで完了する |
+| 初回設定 | `FirstLaunchGuidanceView`、`InitialSetupViewModel`、`InitialSetupFlow` | 保存先・必須の画面収録権限・任意のマイク権限を確認し、推奨Whisperモデルと要約設定（OllamaのGemma 4 / ACPエージェント / 要約なし）が整うまで完了を許可しない |
 | 対象選択 | `MenuBarViewModel.loadShareableContent()` | 画面・ウィンドウ一覧の取得とUI用モデルへの変換 |
-| 録画開始前 | `MenuBarViewModel.startRecording()` | マイク設定を解決し、選択済みWhisperモデルの実ファイル、選択済み要約モデル（「要約を作成しない」がオンなら不要）、保存先、必要な権限を確認して作業ファイルのURLを準備。「要約を作成しない」の値を録画単位で保持 |
+| 録画開始前 | `MenuBarViewModel.startRecording()` | マイク設定を解決し、選択済みWhisperモデルの実ファイル、選択済み要約設定（OllamaモデルまたはACPコマンド。「要約を作成しない」がオンなら不要）、保存先、必要な権限を確認して作業ファイルのURLを準備。「要約を作成しない」の値を録画単位で保持 |
 | 録画開始 | `RecordingService.startRecording()` | マイク選択に応じたキャプチャフィルタ、解像度、SCStream、AVAssetWriterの構築 |
 | 録画中 | `RecordingStreamOutput` | 映像とシステム音声、選択時のみマイク音声のタイムスタンプ補正、H.264/AAC書き込み |
 | ウィンドウ監視 | `RecordingService.pollWindowExistence()` | ScreenCaptureKit終了通知が来ない場合のフォールバックとして、2秒間隔で対象ウィンドウの存在を確認。別Spaceのウィンドウも存在対象に含める |
@@ -217,7 +225,7 @@ sequenceDiagram
 | 録画停止 | `RecordingService.stopRecording()` | キャプチャ停止、キューのドレイン、Writerの正常終了 |
 | 予期しない停止 | `RecordingStreamDelegate`、`handleStreamStoppedUnexpectedly()` | システム側停止やウィンドウ閉鎖時にも録画ファイルを可能な限り確定 |
 | 録画ファイル確定 | `MenuBarViewModel.finalizeRecording()` | 消えた保存先を再作成し、Application Supportの作業ファイルを設定済み保存先へ移動 |
-| 後処理 | `RecordingPipeline.processRecording()` | 全音声トラックの合成、Whisper文字起こし、Ollama要約（ジョブの「要約を作成しない」がオンなら省略）、チェックポイント、録画・Markdownの完成名への移動・保存 |
+| 後処理 | `RecordingPipeline.processRecording()` | 全音声トラックの合成、Whisper文字起こし、OllamaまたはACPエージェントによる日本語要約（ジョブの「要約を作成しない」がオンなら省略）、チェックポイント、録画・Markdownの完成名への移動・保存 |
 | 要約の作成・やり直し | `RecordingPipeline.resummarize()`、`MenuBarViewModel.resummarize()` | 録画履歴の保存済み文字起こしから要約を作成（要約なしの録画）またはやり直し、既存ファイル名の日時部分を保ったまま会議名へ付け替え |
 | 後処理の復旧 | `PipelineJobStore`、`PipelineJobCoordinator`、`MenuBarViewModel` | ジョブと保存先Bookmarkを永続化し、スリープ・終了・クラッシュ後に未完了フェーズから再開 |
 | 録画履歴 | `RecordingHistoryStore`、`MenuBarViewModel` | 録画ごとの履歴JSONとファイルBookmarkをApplication Supportへ永続化し、保存先変更後も過去の録画を表示 |
@@ -275,7 +283,7 @@ Debug:   ~/Library/Application Support/MeetingScribe-Dev/RecordingHistory/
 
 作業ファイルを設定済み保存先へ移動できた時点で、UI上の新しい録画操作を妨げない独立した `Task` による後処理を開始します。録画開始前に選択済みWhisperモデルの実ファイルと、選択済み要約モデルを必須とします。設定の「要約を作成しない」がオンの録画だけは要約モデルを必須とせず、要約を省略します。存在しない `default` モデルへのフォールバックは行いません。
 
-ジョブは開始前に `PipelineJobStore` へ保存します。保存内容はジョブID、録画パス、録画日時、録画時点で選択されていたWhisper/Ollamaモデル、録画開始時の「要約を作成しない」の値、保存先パスとSecurity-Scoped Bookmark、現在フェーズとフェーズ更新時刻です。設定が後から変更されても、未完了ジョブは録画時点のモデル・要約の有無・保存先で再開します。「要約を作成しない」の値を持たない旧バージョンのジョブは要約します。
+ジョブは開始前に `PipelineJobStore` へ保存します。保存内容はジョブID、録画パス、録画日時、録画時点で選択されていたWhisper/Ollamaモデル、要約方式（Ollama/ACP）とACPコマンド・引数・任意モデルID、録画開始時の「要約を作成しない」の値、保存先パスとSecurity-Scoped Bookmark、現在フェーズとフェーズ更新時刻です。設定が後から変更されても、未完了ジョブは録画時点のモデル・要約方式・要約の有無・保存先で再開します。「要約を作成しない」や要約方式の値を持たない旧バージョンのジョブはOllamaで要約します。
 
 ```text
 Release: ~/Library/Application Support/MeetingScribe/PipelineJobs/
@@ -284,7 +292,9 @@ Debug:   ~/Library/Application Support/MeetingScribe-Dev/PipelineJobs/
 └── Work/<ジョブID>/
     ├── transcript.txt
     ├── summary.json
-    └── whisper.pid（Whisper実行中のみ）
+    ├── whisper.pid（Whisper実行中のみ）
+    ├── acp.pid（ACPエージェント実行中のみ）
+    └── acp-cwd-<UUID>/（ACP実行中の一時隔離作業ディレクトリ）
 ```
 
 1. 出力フォルダへのSecurity-Scoped Accessを取得
@@ -292,15 +302,16 @@ Debug:   ~/Library/Application Support/MeetingScribe-Dev/PipelineJobs/
 3. 選択済みモデルでWhisper CLIを `-l ja -mc 0 --vad -vm <同梱のggml-silero-v6.2.0.bin>` として実行し、日本語で文字起こし。無音区間はSilero VADでWhisperへ渡さず、前の区間の文字をプロンプトへ引き継がない
 4. 文字起こし本文をチェックポイントへ保存し、固有ジョブID付きの文字起こしMarkdownも先に保存
    - ジョブの「要約を作成しない」がオンなら、録画と文字起こしを `<日時>_<ジョブID先頭8桁>` の名前で保存して10へ進む。要約ファイルは作らない
-5. Ollamaから選択済みモデルのコンテキスト長を取得
-6. 文字起こしが安全な入力長を超える場合は部分要約し、必要に応じて中間要約も再分割して段階的に統合
-7. 統合した会議内容を、発言にない決定・担当・期限・次の行動を補完せず、全体概要と話題別の本文に整理する日本語固定プロンプトで最終要約
-8. 日時と会議タイトルから重複しない完成ファイル名を生成し、要約結果と一緒にチェックポイントへ保存
-9. 録画と文字起こしを完成名へ移動し、要約を出力フォルダへ保存
-10. 完了状態をUIへ反映し、ローカル通知を送信
-11. 完了後、文字起こし本文と要約本文を含む作業チェックポイントを削除
+5. 要約エンジンに応じて要約を実行
+   - **Ollama**: `/api/show` からモデル固有のコンテキスト長を取得し、安全な入力長を超える場合は部分要約・段階的統合を経て最終要約
+   - **ACP エージェント**: `ACPSummaryService` がログインシェル `PATH`（センチネル抽出）と標準パスからコマンドを解決し、独立プロセスグループと空の隔離一時ディレクトリ（`cwd`）で stdio JSON-RPC 2.0 により `initialize`（`fs`/`terminal` 無効）→ `session/new` →（必要時 `session/set_config_option` / `session/set_model`）→ `session/prompt` を実行。`session/update` の `agent_message_chunk`（text）だけを連結し、`session/request_permission` は `reject_once` / `reject_always`（未提示時のみ `cancelled`）で自動拒否、未対応クライアント要求には `-32601` を返す。通常長は1回で処理し、150KB（UTF-8）超の長文は既存の階層分割・統合へフォールバックする
+6. 統合した会議内容を、発言にない決定・担当・期限・次の行動を補完せず、全体概要と話題別の本文に整理する日本語固定プロンプトで最終要約
+7. 日時と会議タイトルから重複しない完成ファイル名を生成し、要約結果と一緒にチェックポイントへ保存
+8. 録画と文字起こしを完成名へ移動し、要約を出力フォルダへ保存
+9. 完了状態をUIへ反映し、ローカル通知を送信
+10. 完了後、文字起こし本文と要約本文を含む作業チェックポイントを削除
 
-macOSは蓋を閉じるとシステム自体がスリープするため、閉じている間の処理継続は保証しません。`NSWorkspace.willSleepNotification` を受けるとWhisperプロセスとOllama通信をキャンセルし、ジョブを再開待ちとして永続化します。`NSWorkspace.didWakeNotification` ではキャンセル完了を待ってから同じジョブIDを1回だけ再開します。
+macOSは蓋を閉じるとシステム自体がスリープするため、閉じている間の処理継続は保証しません。`NSWorkspace.willSleepNotification` を受けるとWhisperプロセス、Ollama通信、ACPエージェント（`session/cancel` 送信後にプロセス終了）をキャンセルし、ジョブを再開待ちとして永続化します。`NSWorkspace.didWakeNotification` ではキャンセル完了を待ってから同じジョブIDを1回だけ再開します。
 
 起動・一時停止・再開してよいかの判断は `PipelineJobCoordinator` に集めています。Swift の `Task` は実行1回分（Run）ごとに `MenuBarViewModel` が持ち、Coordinator が返した Run だけを起動・キャンセルします。
 
@@ -311,9 +322,9 @@ macOSは蓋を閉じるとシステム自体がスリープするため、閉じ
 
 この設計は `specs/pipeline_jobs.fsl` に FSL で書いています。二重実行しないことと、スリープ中にキャンセルされていない Run が走らないことは `fslc verify --engine induction` で証明しています。起きている間に再開待ちのジョブがいずれ起動されることは、深さ10までの有界検査で確かめています。`specs/conformance/` の照合テストは、仕様から生成したテストと、実コードをランダムに動かした軌跡の `fslc replay` で、Coordinator が仕様どおりに動くことを確かめます。
 
-アプリ終了やクラッシュで通知処理を完了できなかった場合も、起動時に `waiting`、`transcribing`、`summarizing`、`saving` のジョブをすべて再開待ちへ正規化します。`transcript.txt` があればWhisperを省略し、`summary.json` があればOllamaを省略して保存から再開します。完成ファイル名も要約チェックポイント内で確定済みなので、保存中断後の再実行で別名ファイルや重複ファイルを作りません。
+アプリ終了やクラッシュで通知処理を完了できなかった場合も、起動時に `waiting`、`transcribing`、`summarizing`、`saving` のジョブをすべて再開待ちへ正規化します。`transcript.txt` があればWhisperを省略し、`summary.json` があれば要約を省略して保存から再開します。完成ファイル名も要約チェックポイント内で確定済みなので、保存中断後の再実行で別名ファイルや重複ファイルを作りません。
 
-Whisper起動中はジョブ作業領域へPIDを記録します。アプリが強制終了すると子プロセスだけが残る場合があるため、再開時はPIDの実行パスが現在のアプリバンドル内のWhisperと完全一致することを確認し、そのプロセスだけを停止してから再実行します。PIDが別プロセスへ再利用されていた場合は停止しません。
+Whisper起動中は `whisper.pid`、ACPエージェント起動中は `acp.pid`（PID・プロセスグループID・プロセス開始時刻・実体バイナリパス）をジョブ作業領域へ記録します。アプリが強制終了すると子プロセスや孫プロセスが残る場合があるため、再開時はWhisperは実行パス照合、ACPは開始時刻（マイクロ秒精度）および初期化後の実体パス照合を行ったうえでプロセスグループごと停止してから再実行します。PIDが別プロセスへ再利用されていた場合は停止しません。
 
 再起動直後はアプリがOllamaより先に起動し、再開したジョブがOllamaの起動前に要約を要求することがあります。`SummaryService` は要約の開始前に `GET /api/tags` が応答するまで最大3分待ち、生成中にOllamaへの接続が切れた場合も応答を待ってから同じ段階を最大3回までやり直します。それでも接続できない場合は、英語の通信エラーではなく、Ollamaの起動を確認して再実行するよう日本語で表示します。
 

@@ -57,6 +57,9 @@ struct FirstLaunchGuidanceView: View {
         .onChange(of: sendsErrorReports) { _, enabled in
             CrashReporter.setEnabled(enabled)
         }
+        .onDisappear {
+            viewModel.cancelACPConnectionTest()
+        }
         .interactiveDismissDisabled(true)
     }
 
@@ -80,7 +83,7 @@ struct FirstLaunchGuidanceView: View {
             InitialSetupCompleteStep(
                 outputDirectoryPath: viewModel.outputDirectoryPath,
                 hasScreenCapturePermission: viewModel.hasScreenCapturePermission,
-                recommendation: viewModel.recommendation,
+                summaryLine: viewModel.summaryCompletionLabel,
                 hasMicrophonePermission: viewModel.hasMicrophonePermission,
                 skipsSummary: viewModel.skipsSummary,
                 sendsErrorReports: sendsErrorReports
@@ -146,8 +149,8 @@ private struct InitialSetupWelcomeStep: View {
                 .font(.largeTitle.bold())
 
             Text(
-                "会議の録画、文字起こし、要約をすべてこのMacの中で処理します。"
-                + "設定でクラウド文字起こしを選ばない限り、会議内容を外部へ送信しません。"
+                "会議の録画、文字起こし、要約をすべてこのMacの中で処理できます。"
+                + "設定でクラウド文字起こしや外部 ACP エージェントを選ばない限り、会議内容を外部へ送信しません。"
             )
             .font(.title3)
 
@@ -158,7 +161,7 @@ private struct InitialSetupWelcomeStep: View {
                     "録画と議事録の保存先を選びます",
                     "画面収録とマイクの権限を許可します",
                     "推奨Whisperモデル large-v3-turbo を取得します",
-                    "推奨要約モデル \(recommendation.summaryModelID) をOllamaで取得します",
+                    "要約方法（Ollama / ACP エージェント / 要約なし）を選びます",
                 ]
             )
 
@@ -365,106 +368,265 @@ private struct InitialSetupSummaryStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             InitialSetupStepTitle(
-                title: "要約モデル",
-                description: "文字起こしから日本語の会議タイトル、要約、決定事項を作るモデルを準備します。",
+                title: "要約の設定",
+                description: "文字起こしから日本語の会議タイトルと要約を作成する方法を選びます。",
                 systemImage: "text.document"
             )
 
-            InitialSetupModelCard(
-                name: viewModel.recommendation.summaryModelID,
-                badge: "このMacにおすすめ",
-                size: viewModel.recommendation.summaryModelSize,
-                details: [
-                    "Gemma 4は要約に適したGoogleの現行ローカルモデル",
-                    "日本語を含む140以上の言語と長いコンテキストに対応",
-                    "24GB以上のMacでは12B、その他は軽量なE2B QATを選択",
-                ],
-                isInstalled: viewModel.isSummaryModelInstalled
-            )
-
-            if !viewModel.isOllamaAvailable {
-                InitialSetupInformationCard(
-                    title: viewModel.isOllamaInstalled
-                        ? "Ollamaを起動してください"
-                        : "先にOllamaをインストールしてください",
-                    systemImage: "shippingbox",
-                    lines: ollamaSetupInstructions
+            Picker(
+                "要約方法",
+                selection: Binding(
+                    get: { viewModel.summaryChoice },
+                    set: { choice in
+                        viewModel.selectSummaryChoice(choice)
+                    }
                 )
-
-                HStack {
-                    if viewModel.isOllamaInstalled {
-                        Button("Ollamaを起動") {
-                            Task { await viewModel.launchOllama() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    } else {
-                        Link(
-                            "Ollama公式ダウンロードを開く",
-                            destination: URL(string: "https://ollama.com/download")!
-                        )
-                    }
-                    Button("Ollamaをもう一度確認") {
-                        Task { await viewModel.refreshOllamaStatus() }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(viewModel.isCheckingOllama)
-                }
-            } else if viewModel.isDownloadingSummaryModel {
-                if let progress = viewModel.summaryDownloadProgress {
-                    ProgressView(value: progress) {
-                        Text(viewModel.summaryDownloadStatus)
-                    } currentValueLabel: {
-                        Text(progress, format: .percent)
-                    }
-                    .progressViewStyle(.linear)
-                } else {
-                    ProgressView {
-                        Text(viewModel.summaryDownloadStatus)
-                    }
-                }
-                Text("Ollamaを終了せず、この画面を開いたままお待ちください。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if !viewModel.isSummaryModelInstalled {
-                Button("おすすめモデルをOllamaでダウンロード") {
-                    Task { await viewModel.downloadSummaryModel() }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-
-            if let message = viewModel.summaryErrorMessage {
-                InitialSetupErrorMessage(message: message)
-            }
-
-            if !viewModel.isSummaryModelInstalled, !viewModel.isDownloadingSummaryModel {
-                VStack(alignment: .leading, spacing: 4) {
-                    Button("要約を作成せずに文字起こしだけ使う") {
-                        viewModel.skipSummaryModel()
-                    }
-                    .buttonStyle(.link)
-                    Text("要約は設定からあとで有効にでき、録画履歴から作成することもできます。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            ) {
+                ForEach(InitialSetupSummaryChoice.allCases) { choice in
+                    Text(choice.title).tag(choice)
                 }
             }
+            .pickerStyle(.segmented)
+            .disabled(viewModel.isDownloadingSummaryModel || viewModel.isTestingACPConnection)
 
-            if viewModel.requiresOllamaUpdate {
-                InitialSetupInformationCard(
-                    title: "Ollamaを最新版へ更新してください",
-                    systemImage: "arrow.down.app",
-                    lines: [
-                        "1. 下のボタンからOllama公式ダウンロードを開きます",
-                        "2. 最新のmacOS版をダウンロードし、ApplicationsのOllamaを更新します",
-                        "3. Ollamaを起動し直して、この画面のダウンロードボタンをもう一度押します",
-                    ]
-                )
-
-                Link(
-                    "Ollama公式ダウンロードを開く",
-                    destination: URL(string: "https://ollama.com/download")!
-                )
+            switch viewModel.summaryChoice {
+            case .ollama:
+                ollamaSection
+            case .acp:
+                acpSection
+            case .skip:
+                skipSection
             }
         }
+    }
+
+    @ViewBuilder
+    private var ollamaSection: some View {
+        InitialSetupModelCard(
+            name: viewModel.recommendation.summaryModelID,
+            badge: "このMacにおすすめ",
+            size: viewModel.recommendation.summaryModelSize,
+            details: [
+                "Gemma 4は要約に適したGoogleの現行ローカルモデル",
+                "日本語を含む140以上の言語と長いコンテキストに対応",
+                "24GB以上のMacでは12B、その他は軽量なE2B QATを選択",
+            ],
+            isInstalled: viewModel.isSummaryModelInstalled
+        )
+
+        if !viewModel.isOllamaAvailable {
+            InitialSetupInformationCard(
+                title: viewModel.isOllamaInstalled
+                    ? "Ollamaを起動してください"
+                    : "先にOllamaをインストールしてください",
+                systemImage: "shippingbox",
+                lines: ollamaSetupInstructions
+            )
+
+            HStack {
+                if viewModel.isOllamaInstalled {
+                    Button("Ollamaを起動") {
+                        Task { await viewModel.launchOllama() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Link(
+                        "Ollama公式ダウンロードを開く",
+                        destination: URL(string: "https://ollama.com/download")!
+                    )
+                }
+                Button("Ollamaをもう一度確認") {
+                    Task { await viewModel.refreshOllamaStatus() }
+                }
+                .buttonStyle(.bordered)
+                .disabled(viewModel.isCheckingOllama)
+            }
+        } else if viewModel.isDownloadingSummaryModel {
+            if let progress = viewModel.summaryDownloadProgress {
+                ProgressView(value: progress) {
+                    Text(viewModel.summaryDownloadStatus)
+                } currentValueLabel: {
+                    Text(progress, format: .percent)
+                }
+                .progressViewStyle(.linear)
+            } else {
+                ProgressView {
+                    Text(viewModel.summaryDownloadStatus)
+                }
+            }
+            Text("Ollamaを終了せず、この画面を開いたままお待ちください。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if !viewModel.isSummaryModelInstalled {
+            Button("おすすめモデルをOllamaでダウンロード") {
+                Task { await viewModel.downloadSummaryModel() }
+            }
+            .buttonStyle(.borderedProminent)
+        }
+
+        if let message = viewModel.summaryErrorMessage {
+            InitialSetupErrorMessage(message: message)
+        }
+
+        if viewModel.requiresOllamaUpdate {
+            InitialSetupInformationCard(
+                title: "Ollamaを最新版へ更新してください",
+                systemImage: "arrow.down.app",
+                lines: [
+                    "1. 下のボタンからOllama公式ダウンロードを開きます",
+                    "2. 最新のmacOS版をダウンロードし、ApplicationsのOllamaを更新します",
+                    "3. Ollamaを起動し直して、この画面のダウンロードボタンをもう一度押します",
+                ]
+            )
+
+            Link(
+                "Ollama公式ダウンロードを開く",
+                destination: URL(string: "https://ollama.com/download")!
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var acpSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            LabeledContent("エージェント") {
+                Picker(
+                    "エージェント",
+                    selection: Binding(
+                        get: { viewModel.acpAgentPreset },
+                        set: { preset in
+                            viewModel.selectACPAgentPreset(preset)
+                        }
+                    )
+                ) {
+                    ForEach(ACPAgentPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+                .labelsHidden()
+                .disabled(viewModel.isTestingACPConnection)
+            }
+
+            Text(viewModel.acpAgentPreset.hint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("コマンド")
+                    .font(.caption.bold())
+                TextField(
+                    "例: npx / gemini / opencode / フルパス",
+                    text: Binding(
+                        get: { viewModel.acpCommand },
+                        set: { value in
+                            viewModel.updateACPCommand(value)
+                        }
+                    )
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.body.monospaced())
+                .disabled(viewModel.isTestingACPConnection)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("引数")
+                    .font(.caption.bold())
+                TextField(
+                    "例: -y @agentclientprotocol/claude-agent-acp",
+                    text: Binding(
+                        get: { viewModel.acpArguments },
+                        set: { value in
+                            viewModel.updateACPArguments(value)
+                        }
+                    )
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.body.monospaced())
+                .disabled(viewModel.isTestingACPConnection)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("モデル ID（任意）")
+                    .font(.caption.bold())
+                TextField(
+                    "空欄時はエージェント既定モデルを使用",
+                    text: Binding(
+                        get: { viewModel.acpModelID },
+                        set: { value in
+                            viewModel.updateACPModelID(value)
+                        }
+                    )
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.body.monospaced())
+                .disabled(viewModel.isTestingACPConnection)
+            }
+
+            if !viewModel.acpConfiguration.displayCommandLine.isEmpty {
+                Text("実行コマンド: \(viewModel.acpConfiguration.displayCommandLine)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+
+            HStack(spacing: 10) {
+                Button("接続テスト") {
+                    viewModel.testACPConnection()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(
+                    !viewModel.acpConfiguration.isValid
+                        || viewModel.isTestingACPConnection
+                )
+
+                if viewModel.isTestingACPConnection {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("接続を確認しています…（npx 初回起動時は数十秒かかる場合があります）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("中止") {
+                        viewModel.cancelACPConnectionTest()
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            if let success = viewModel.acpConnectionTestSuccessMessage {
+                Label(success, systemImage: "checkmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.green)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(.green.opacity(0.08), in: .rect(cornerRadius: 8))
+            }
+
+            if let error = viewModel.acpConnectionTestErrorMessage {
+                InitialSetupErrorMessage(message: error)
+            }
+        }
+        .padding(16)
+        .background(.quaternary, in: .rect(cornerRadius: 12))
+
+        Label(
+            "選択した ACP エージェント経由で、文字起こしテキストが外部クラウド等へ送信される場合があります。ツール実行やファイル操作の権限要求は自動的に拒否します。",
+            systemImage: "exclamationmark.shield"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var skipSection: some View {
+        InitialSetupInformationCard(
+            title: "要約を作成せずに文字起こしだけ使う",
+            systemImage: "doc.plaintext",
+            lines: [
+                "録画と文字起こしだけを保存し、要約ファイルは作成しません",
+                "Ollama や ACP エージェントが未導入でもすぐに使い始められます",
+                "あとから設定の「AIモデル」で要約を有効にでき、録画履歴から要約を作成することもできます",
+            ]
+        )
     }
 
     private var ollamaSetupInstructions: [String] {
@@ -487,7 +649,7 @@ private struct InitialSetupSummaryStep: View {
 private struct InitialSetupCompleteStep: View {
     let outputDirectoryPath: String
     let hasScreenCapturePermission: Bool
-    let recommendation: InitialSetupRecommendation
+    let summaryLine: String
     let hasMicrophonePermission: Bool
     let skipsSummary: Bool
     let sendsErrorReports: Bool
@@ -507,9 +669,7 @@ private struct InitialSetupCompleteStep: View {
                 lines: [
                     "保存先: \(outputDirectoryPath)",
                     "文字起こし: \(InitialSetupRecommendation.whisperModelID)",
-                    skipsSummary
-                        ? "要約: 作成しない（設定から変更できます）"
-                        : "要約: \(recommendation.summaryModelID)",
+                    summaryLine,
                     "画面収録: \(hasScreenCapturePermission ? "許可済み" : "未許可（完了時に権限の手順へ戻ります）")",
                     "マイク: \(hasMicrophonePermission ? "許可済み" : "未許可（必要時に確認）")",
                 ] + (CrashReporter.isAvailable

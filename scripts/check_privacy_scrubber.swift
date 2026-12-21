@@ -36,6 +36,21 @@ struct CheckPrivacyScrubber {
             "録画後パイプライン完了 title=<redacted> jobID=1234",
             "title の後ろのキーは残す"
         )
+        expect(
+            "ACP 要約開始 chunkCount=1 chunkBudget=150000 acpCommand=/usr/local/bin/my-acp-agent",
+            "ACP 要約開始 chunkCount=1 chunkBudget=150000 acpCommand=<redacted>",
+            "acpCommand の値を伏せる"
+        )
+        expect(
+            "ACP 起動 acpCommand=custom-agent acpArgs=--header Auth=secret --env TOKEN=abc stage=final",
+            "ACP 起動 acpCommand=<redacted> acpArgs=<redacted>",
+            "acpArgs 内の埋め込み KEY=VALUE ごと伏せる"
+        )
+        expectHidden(
+            "ACP 起動 acpArgs=--header Auth=secret123 --api-key=topsecret",
+            ["Auth", "secret123", "topsecret"],
+            "acpArgs 内の秘密値を残さない"
+        )
 
         // パス
         expect(

@@ -86,7 +86,9 @@ struct MenuBarView: View {
             if !viewModel.isRecording, !viewModel.isSummaryModelSet,
                !viewModel.skipsSummary {
                 Label(
-                    "要約モデルを設定してください。",
+                    viewModel.summaryProvider == .acp
+                        ? "ACP エージェントを設定してください。"
+                        : "要約モデルを設定してください。",
                     systemImage: "text.badge.plus"
                 )
                 .font(.caption)

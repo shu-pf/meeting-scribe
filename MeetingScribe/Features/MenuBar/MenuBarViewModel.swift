@@ -112,8 +112,10 @@ final class MenuBarViewModel: ObservableObject {
     /// 選択済みWhisperモデルの実ファイルが利用可能か
     @Published private(set) var isWhisperModelReady = false
     @Published private(set) var isCloudTranscriptionSelected = false
-    /// 要約モデルが選択済みか
+    /// 要約設定（Ollama モデルまたは ACP コマンド）が利用可能か
     @Published private(set) var isSummaryModelSet = false
+    /// 選択中の要約エンジン
+    @Published private(set) var summaryProvider: SummaryProvider = .ollama
     /// 設定の「要約を作成しない」がオンか
     @Published private(set) var skipsSummary = false
     @Published var isShowingMicrophoneChoice = false
@@ -230,8 +232,10 @@ final class MenuBarViewModel: ObservableObject {
                 }
                 await refreshSummaryModelSelection()
                 guard isSummaryModelSet || skipsSummary else {
-                    errorMessage = "要約モデルを設定してください。"
-                    diagnosticLog.warning("録画開始を中断: 要約モデル未設定")
+                    errorMessage = summaryProvider == .acp
+                        ? "ACP エージェントのコマンドを設定してください。"
+                        : "要約モデルを設定してください。"
+                    diagnosticLog.warning("録画開始を中断: 要約設定未完了 provider=\(summaryProvider.rawValue)")
                     return
                 }
                 guard let settingsDir = await settings.outputDirectoryURL else {
@@ -466,9 +470,20 @@ final class MenuBarViewModel: ObservableObject {
                       let whisperModelID = await settings.selectedWhisperModelID else {
                     throw PipelineJobPreparationError.settingsUnavailable
                 }
+                let summaryProvider = await settings.summaryProvider
                 let summaryModelID = await settings.selectedSummaryModelID ?? ""
-                if !skipsSummary, summaryModelID.isEmpty {
-                    throw PipelineJobPreparationError.settingsUnavailable
+                let acpConfig = await settings.acpSummaryConfiguration
+                if !skipsSummary {
+                    switch summaryProvider {
+                    case .ollama:
+                        if summaryModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            throw PipelineJobPreparationError.settingsUnavailable
+                        }
+                    case .acp:
+                        if !acpConfig.isValid {
+                            throw PipelineJobPreparationError.settingsUnavailable
+                        }
+                    }
                 }
                 let recordingDate =
                     (try? FileManager.default.attributesOfItem(
@@ -491,7 +506,11 @@ final class MenuBarViewModel: ObservableObject {
                     state: .waiting,
                     stateUpdatedAt: createdAt,
                     detail: nil,
-                    skipsSummary: skipsSummary
+                    skipsSummary: skipsSummary,
+                    summaryProvider: summaryProvider.rawValue,
+                    acpCommand: summaryProvider == .acp ? acpConfig.command : nil,
+                    acpArguments: summaryProvider == .acp ? acpConfig.arguments : nil,
+                    acpModelID: summaryProvider == .acp ? acpConfig.modelID : nil
                 )
                 try await pipelineJobStore.upsert(persistedJob)
                 await executePreparedPipelineJob(persistedJob, run: runID)
@@ -539,11 +558,26 @@ final class MenuBarViewModel: ObservableObject {
         let task = Task { [weak self] in
             guard let self else { return }
             do {
-                guard let summaryModelID = await settings.selectedSummaryModelID,
-                      !summaryModelID.trimmingCharacters(
-                          in: .whitespacesAndNewlines
-                      ).isEmpty else {
-                    throw PipelineJobPreparationError.summaryModelUnavailable
+                let summaryProvider = await settings.summaryProvider
+                let summaryModelID: String
+                let acpConfig: ACPSummaryConfiguration?
+                switch summaryProvider {
+                case .ollama:
+                    guard let selected = await settings.selectedSummaryModelID,
+                          !selected.trimmingCharacters(
+                              in: .whitespacesAndNewlines
+                          ).isEmpty else {
+                        throw PipelineJobPreparationError.summaryModelUnavailable
+                    }
+                    summaryModelID = selected
+                    acpConfig = nil
+                case .acp:
+                    let config = await settings.acpSummaryConfiguration
+                    guard config.isValid else {
+                        throw PipelineJobPreparationError.acpCommandUnavailable
+                    }
+                    summaryModelID = ""
+                    acpConfig = config
                 }
                 // 現在の保存先ではなく、既存ファイルがある場所でそのまま付け替える。
                 // 保存先を変更したあとに古い履歴をやり直しても、ファイルは移動しない。
@@ -568,7 +602,11 @@ final class MenuBarViewModel: ObservableObject {
                     detail: nil,
                     resummarizeTranscriptPath: transcriptURL.path,
                     resummarizePreviousSummaryPath: item.summaryURL?.path,
-                    historyItemID: item.id
+                    historyItemID: item.id,
+                    summaryProvider: summaryProvider.rawValue,
+                    acpCommand: acpConfig?.command,
+                    acpArguments: acpConfig?.arguments,
+                    acpModelID: acpConfig?.modelID
                 )
                 try await pipelineJobStore.upsert(persistedJob)
                 await executePreparedPipelineJob(persistedJob, run: runID)
@@ -731,7 +769,8 @@ final class MenuBarViewModel: ObservableObject {
                     },
                     outputDirectoryURL: outputDirectory,
                     recordingDate: job.recordingDate,
-                    summaryModelID: job.summaryModelID
+                    summaryModelID: job.summaryModelID,
+                    summaryTarget: job.resolvedSummaryTarget
                 )
                 result = try await pipeline.resummarize(
                     request: request
@@ -746,7 +785,8 @@ final class MenuBarViewModel: ObservableObject {
                     recordingDate: job.recordingDate,
                     whisperModelID: job.whisperModelID,
                     summaryModelID: job.summaryModelID,
-                    skipsSummary: job.skipsSummary ?? false
+                    skipsSummary: job.skipsSummary ?? false,
+                    summaryTarget: job.resolvedSummaryTarget
                 )
                 result = try await pipeline.processRecording(
                     request: request
@@ -895,13 +935,19 @@ final class MenuBarViewModel: ObservableObject {
 
     private func refreshSummaryModelSelection() async {
         skipsSummary = await settings.skipsSummary
-        guard let modelID = await settings.selectedSummaryModelID else {
-            isSummaryModelSet = false
-            return
+        summaryProvider = await settings.summaryProvider
+        switch summaryProvider {
+        case .ollama:
+            guard let modelID = await settings.selectedSummaryModelID else {
+                isSummaryModelSet = false
+                return
+            }
+            isSummaryModelSet = !modelID.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ).isEmpty
+        case .acp:
+            isSummaryModelSet = await settings.acpSummaryConfiguration.isValid
         }
-        isSummaryModelSet = !modelID.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        ).isEmpty
     }
 
     /// ステータスメニュー表示時に、録画対象のディスプレイ・ウィンドウ一覧を取得する
@@ -1080,6 +1126,9 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private nonisolated static func describeError(_ error: Error) -> String {
+        if let acpError = error as? ACPSummaryError {
+            return "domain=ACPSummaryError description=\(acpError.diagnosticDescription)"
+        }
         let nsError = error as NSError
         return "domain=\(nsError.domain) code=\(nsError.code) description=\(nsError.localizedDescription)"
     }
@@ -1092,6 +1141,7 @@ private enum ShareableContentError: Error {
 private enum PipelineJobPreparationError: LocalizedError {
     case settingsUnavailable
     case summaryModelUnavailable
+    case acpCommandUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -1099,6 +1149,8 @@ private enum PipelineJobPreparationError: LocalizedError {
             "録画後処理に必要な保存先またはモデル設定を確認できませんでした。"
         case .summaryModelUnavailable:
             "要約モデルが選択されていません。設定から要約モデルを選択してください。"
+        case .acpCommandUnavailable:
+            "ACP エージェントのコマンドが設定されていません。設定の「AIモデル」から設定してください。"
         }
     }
 }
