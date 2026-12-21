@@ -3,6 +3,15 @@
     <channel>
         <title>MeetingScribe</title>
         <item>
+            <title>1.5.0</title>
+            <pubDate>Mon, 21 Dec 2026 16:26:18 +0900</pubDate>
+            <sparkle:version>151</sparkle:version>
+            <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/shu-pf/meeting-scribe/releases/download/v1.5.0/MeetingScribe.dmg" length="6992712" type="application/octet-stream" sparkle:edSignature="RQxrb+lT/BENXPx5IfG5V6VgpE/m2sw1JYTpUEuMzDiks1fPiIfts/XLh9XK7nD5Rpy16guoThgsfI3FviEqDA=="/>
+        </item>
+        <item>
             <title>1.4.9</title>
             <pubDate>Sat, 14 Nov 2026 19:53:33 +0900</pubDate>
             <sparkle:version>137</sparkle:version>
@@ -19,15 +28,6 @@
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/shu-pf/meeting-scribe/releases/download/v1.4.8/MeetingScribe.dmg" length="6762532" type="application/octet-stream" sparkle:edSignature="NdEYXlUPPbdL5NFuyqDb0WJWRJvBgS7Am1cCgK6IfbUjGR2enS8RV7p8PysSZpjvsq+MBedeRVr29fQBNdSBDQ=="/>
-        </item>
-        <item>
-            <title>1.4.7</title>
-            <pubDate>Fri, 30 Oct 2026 01:42:14 +0900</pubDate>
-            <sparkle:version>129</sparkle:version>
-            <sparkle:shortVersionString>1.4.7</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/shu-pf/meeting-scribe/releases/download/v1.4.7/MeetingScribe.dmg" length="5575268" type="application/octet-stream" sparkle:edSignature="Ihn0GAgJYEOk6sj/9jUqW9mDkCRvcJBGo/0G1cI1wsA+AAmikCZtt0I2DFjUUk1S67ZJg8+w6I49dg163CR2AA=="/>
         </item>
     </channel>
 </rss>
