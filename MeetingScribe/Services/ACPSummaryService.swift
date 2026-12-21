@@ -51,11 +51,11 @@ nonisolated enum ACPAgentPreset: String, CaseIterable, Identifiable, Codable, Se
     var defaultArguments: [String] {
         switch self {
         case .claudeCode:
-            ["-y", "@zed-industries/claude-agent-acp"]
+            ["-y", "@agentclientprotocol/claude-agent-acp"]
         case .codex:
-            ["-y", "@zed-industries/codex-acp"]
+            ["-y", "@agentclientprotocol/codex-acp"]
         case .geminiCLI:
-            ["--experimental-acp"]
+            ["--acp"]
         case .openCode:
             ["acp"]
         case .custom:
@@ -70,11 +70,11 @@ nonisolated enum ACPAgentPreset: String, CaseIterable, Identifiable, Codable, Se
     var hint: String {
         switch self {
         case .claudeCode:
-            "npx 経由で @zed-industries/claude-agent-acp を起動します。claude-agent-acp を直接導入済みの場合はコマンド欄を変更できます。"
+            "npx 経由で @agentclientprotocol/claude-agent-acp を起動します（初回起動時は取得に時間がかかる場合があります。claude-agent-acp を導入済みの場合はコマンド欄を変更できます）。"
         case .codex:
-            "npx 経由で @zed-industries/codex-acp を起動します。codex-acp を直接導入済みの場合はコマンド欄を変更できます。"
+            "npx 経由で @agentclientprotocol/codex-acp を起動します（初回起動時は取得に時間がかかる場合があります。codex-acp を導入済みの場合はコマンド欄を変更できます）。"
         case .geminiCLI:
-            "Gemini CLI を ACP モードで起動します（バージョンに応じて --acp へ変更できます）。"
+            "Gemini CLI を ACP モード（--acp）で起動します（旧版では --experimental-acp へ変更できます）。"
         case .openCode:
             "OpenCode をローカルの ACP モードで起動します。"
         case .custom:
@@ -201,11 +201,342 @@ nonisolated struct ACPConnectionTestResult: Sendable, Equatable {
     }
 }
 
+// MARK: - Process Group Spawning & Identity Metadata
+
+/// 残留プロセス掃除時に PID 再利用や shim/shebang を安全に識別するためのメタデータ。
+nonisolated struct ACPProcessMetadata: Codable, Equatable, Sendable {
+    let pid: Int32
+    let pgid: Int32
+    let startSeconds: UInt64
+    let startMicroseconds: UInt64
+    let actualExecutablePath: String?
+    /// initialize 応答後に確定した実体バイナリパス（/usr/bin/env や shim の exec 後）。
+    let postInitExecutablePath: String?
+
+    init(
+        pid: Int32,
+        pgid: Int32,
+        startSeconds: UInt64,
+        startMicroseconds: UInt64,
+        actualExecutablePath: String?,
+        postInitExecutablePath: String? = nil
+    ) {
+        self.pid = pid
+        self.pgid = pgid
+        self.startSeconds = startSeconds
+        self.startMicroseconds = startMicroseconds
+        self.actualExecutablePath = actualExecutablePath
+        self.postInitExecutablePath = postInitExecutablePath
+    }
+}
+
+/// 独立したプロセスグループ（`POSIX_SPAWN_SETPGROUP`）で子プロセスを起動し、
+/// 孫プロセスごと確実に終了できるラッパー。
+private nonisolated final class ACPChildProcess: @unchecked Sendable {
+    let pid: Int32
+    let pgid: Int32
+    let stdinWriteHandle: FileHandle
+    let stdoutReadHandle: FileHandle
+    let stderrReadHandle: FileHandle
+
+    private let stateLock = NSLock()
+    private var reaped = false
+    private var exitStatusValue: Int32?
+    private var exitWaiters: [UUID: CheckedContinuation<Int32?, Never>] = [:]
+
+    var isRunning: Bool {
+        stateLock.lock()
+        let running = !reaped
+        stateLock.unlock()
+        return running
+    }
+
+    var terminationStatus: Int32? {
+        stateLock.lock()
+        let status = exitStatusValue
+        stateLock.unlock()
+        return status
+    }
+
+    private init(
+        pid: Int32,
+        stdinWriteHandle: FileHandle,
+        stdoutReadHandle: FileHandle,
+        stderrReadHandle: FileHandle
+    ) {
+        self.pid = pid
+        self.pgid = pid
+        self.stdinWriteHandle = stdinWriteHandle
+        self.stdoutReadHandle = stdoutReadHandle
+        self.stderrReadHandle = stderrReadHandle
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var rawStatus: Int32 = 0
+            while true {
+                let waited = waitpid(pid, &rawStatus, 0)
+                if waited == -1 && errno == EINTR {
+                    continue
+                }
+                break
+            }
+            let code = Self.decodeExitCode(rawStatus)
+            self?.markReaped(exitCode: code)
+        }
+    }
+
+    static func spawn(
+        executableURL: URL,
+        arguments: [String],
+        environment: [String: String],
+        workingDirectory: URL
+    ) throws -> ACPChildProcess {
+        var stdinFDs: [Int32] = [-1, -1]
+        var stdoutFDs: [Int32] = [-1, -1]
+        var stderrFDs: [Int32] = [-1, -1]
+
+        guard Darwin.pipe(&stdinFDs) == 0 else {
+            throw ACPSummaryError.processLaunchFailed("pipe(stdin) failed: errno=\(errno)")
+        }
+        guard Darwin.pipe(&stdoutFDs) == 0 else {
+            Darwin.close(stdinFDs[0]); Darwin.close(stdinFDs[1])
+            throw ACPSummaryError.processLaunchFailed("pipe(stdout) failed: errno=\(errno)")
+        }
+        guard Darwin.pipe(&stderrFDs) == 0 else {
+            Darwin.close(stdinFDs[0]); Darwin.close(stdinFDs[1])
+            Darwin.close(stdoutFDs[0]); Darwin.close(stdoutFDs[1])
+            throw ACPSummaryError.processLaunchFailed("pipe(stderr) failed: errno=\(errno)")
+        }
+
+        for fd in [stdinFDs[0], stdinFDs[1], stdoutFDs[0], stdoutFDs[1], stderrFDs[0], stderrFDs[1]] {
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        }
+        // 子プロセス終了後に stdin へ書き込んでも SIGPIPE でアプリ全体が落ちないようにする。
+        _ = fcntl(stdinFDs[1], F_SETNOSIGPIPE, 1)
+
+        var fileActions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+
+        posix_spawn_file_actions_adddup2(&fileActions, stdinFDs[0], STDIN_FILENO)
+        posix_spawn_file_actions_adddup2(&fileActions, stdoutFDs[1], STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&fileActions, stderrFDs[1], STDERR_FILENO)
+        if #available(macOS 26.0, *) {
+            posix_spawn_file_actions_addchdir(&fileActions, workingDirectory.path)
+        } else {
+            posix_spawn_file_actions_addchdir_np(&fileActions, workingDirectory.path)
+        }
+
+        var spawnAttr: posix_spawnattr_t?
+        posix_spawnattr_init(&spawnAttr)
+        defer { posix_spawnattr_destroy(&spawnAttr) }
+
+        posix_spawnattr_setflags(&spawnAttr, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&spawnAttr, 0)
+
+        let argvStrings = [executableURL.path] + arguments
+        let envStrings = environment.map { "\($0.key)=\($0.value)" }
+        let cArgv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
+        let cEnvp: [UnsafeMutablePointer<CChar>?] = envStrings.map { strdup($0) } + [nil]
+        defer {
+            for ptr in cArgv { free(ptr) }
+            for ptr in cEnvp { free(ptr) }
+        }
+
+        var childPID: pid_t = 0
+        let spawnResult = posix_spawn(
+            &childPID,
+            executableURL.path,
+            &fileActions,
+            &spawnAttr,
+            cArgv,
+            cEnvp
+        )
+
+        // 子側の端は親では即座に閉じる。
+        Darwin.close(stdinFDs[0])
+        Darwin.close(stdoutFDs[1])
+        Darwin.close(stderrFDs[1])
+
+        guard spawnResult == 0 else {
+            Darwin.close(stdinFDs[1])
+            Darwin.close(stdoutFDs[0])
+            Darwin.close(stderrFDs[0])
+            throw ACPSummaryError.processLaunchFailed("posix_spawn failed: errno=\(spawnResult)")
+        }
+
+        return ACPChildProcess(
+            pid: childPID,
+            stdinWriteHandle: FileHandle(fileDescriptor: stdinFDs[1], closeOnDealloc: true),
+            stdoutReadHandle: FileHandle(fileDescriptor: stdoutFDs[0], closeOnDealloc: true),
+            stderrReadHandle: FileHandle(fileDescriptor: stderrFDs[0], closeOnDealloc: true)
+        )
+    }
+
+    func captureMetadata(postInit: Bool = false) -> ACPProcessMetadata {
+        let start = Self.processStartTime(pid: pid)
+        let actualPath = Self.processExecutablePath(pid: pid)
+        return ACPProcessMetadata(
+            pid: pid,
+            pgid: pgid,
+            startSeconds: start?.seconds ?? 0,
+            startMicroseconds: start?.microseconds ?? 0,
+            actualExecutablePath: actualPath,
+            postInitExecutablePath: postInit ? actualPath : nil
+        )
+    }
+
+    func waitForExit(timeout: Duration) async -> Int32? {
+        if let existing = terminationStatus {
+            return existing
+        }
+        let waiterID = UUID()
+        let timeoutTask = Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.cancelExitWaiter(id: waiterID)
+        }
+        defer { timeoutTask.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                stateLock.lock()
+                if reaped, let status = exitStatusValue {
+                    stateLock.unlock()
+                    continuation.resume(returning: status)
+                    return
+                }
+                if Task.isCancelled {
+                    stateLock.unlock()
+                    continuation.resume(returning: nil)
+                    return
+                }
+                exitWaiters[waiterID] = continuation
+                stateLock.unlock()
+            }
+        } onCancel: {
+            self.cancelExitWaiter(id: waiterID)
+        }
+    }
+
+    func terminateProcessGroup(gracePeriod: Duration = .milliseconds(800)) async {
+        // リーダーが終了済みでも孫プロセスがグループに残っていることがあるため、
+        // グループ単位の生存確認とシグナル送信を行う。
+        guard isRunning || isProcessGroupAlive else { return }
+
+        _ = Darwin.kill(-pgid, SIGTERM)
+        let pollStep: Duration = .milliseconds(40)
+        let maxPolls = max(1, Int(gracePeriod / pollStep))
+        for _ in 0..<maxPolls {
+            if !isRunning && !isProcessGroupAlive {
+                return
+            }
+            try? await Task.sleep(for: pollStep)
+        }
+
+        if isRunning || isProcessGroupAlive {
+            _ = Darwin.kill(-pgid, SIGKILL)
+            for _ in 0..<25 {
+                if !isRunning && !isProcessGroupAlive {
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    var isProcessGroupAlive: Bool {
+        if Darwin.kill(-pgid, 0) == 0 {
+            return true
+        }
+        return errno == EPERM
+    }
+
+    static func processStartTime(pid: Int32) -> (seconds: UInt64, microseconds: UInt64)? {
+        var bsdInfo = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let result = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsdInfo, size)
+        guard result == size else { return nil }
+        return (bsdInfo.pbi_start_tvsec, bsdInfo.pbi_start_tvusec)
+    }
+
+    static func processExecutablePath(pid: Int32) -> String? {
+        var pathBuffer = [CChar](repeating: 0, count: 4_096)
+        let length = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
+        guard length > 0 else { return nil }
+        return String(cString: pathBuffer)
+    }
+
+    private func cancelExitWaiter(id: UUID) {
+        stateLock.lock()
+        let waiter = exitWaiters.removeValue(forKey: id)
+        stateLock.unlock()
+        waiter?.resume(returning: nil)
+    }
+
+    private func markReaped(exitCode: Int32) {
+        stateLock.lock()
+        reaped = true
+        exitStatusValue = exitCode
+        let waiters = Array(exitWaiters.values)
+        exitWaiters.removeAll()
+        stateLock.unlock()
+        for waiter in waiters {
+            waiter.resume(returning: exitCode)
+        }
+    }
+
+    private static func decodeExitCode(_ rawStatus: Int32) -> Int32 {
+        // WIFEXITED(status): (status & 0x7f) == 0 -> (status >> 8) & 0xff
+        if (rawStatus & 0x7f) == 0 {
+            return (rawStatus >> 8) & 0xff
+        }
+        // WIFSIGNALED: 128 + signal
+        return 128 + (rawStatus & 0x7f)
+    }
+}
+
+// MARK: - Login Shell PATH Resolution
+
+private actor ACPLoginShellPATHCache {
+    static let shared = ACPLoginShellPATHCache()
+
+    private var cachedPATH: String?
+    private var inFlightTask: Task<String?, Never>?
+
+    func resolve(
+        environment: [String: String],
+        shellOverride: String? = nil
+    ) async -> String? {
+        if shellOverride == nil, let cachedPATH {
+            return cachedPATH
+        }
+        if shellOverride == nil, let inFlightTask {
+            return await inFlightTask.value
+        }
+
+        let task = Task<String?, Never> {
+            await ACPExecutableResolver.runLoginShellPATHProbe(
+                environment: environment,
+                shellOverride: shellOverride
+            )
+        }
+        if shellOverride == nil {
+            inFlightTask = task
+        }
+        let result = await task.value
+        if shellOverride == nil {
+            inFlightTask = nil
+            // 失敗結果（nil）はキャッシュせず、次回再試行できるようにする。
+            if let result, !result.isEmpty {
+                cachedPATH = result
+            }
+        }
+        return result
+    }
+}
+
 /// GUI アプリ起動時の最小 PATH でもユーザー環境の CLI を解決する。
 nonisolated enum ACPExecutableResolver {
-    private static let cacheLock = NSLock()
-    private static var cachedLoginShellPATH: String?
-    private static var hasProbedLoginShell = false
+    static let sentinelStart = "__MEETINGSCRIBE_PATH_START__"
+    static let sentinelEnd = "__MEETINGSCRIBE_PATH_END__"
 
     struct Resolution: Sendable {
         let executableURL: URL
@@ -215,13 +546,13 @@ nonisolated enum ACPExecutableResolver {
     static func resolve(
         command: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
-    ) throws -> Resolution {
+    ) async throws -> Resolution {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw ACPSummaryError.commandNotConfigured
         }
 
-        let mergedPATH = buildSearchPATH(baseEnvironment: environment)
+        let mergedPATH = await buildSearchPATH(baseEnvironment: environment)
         let expanded = expandTilde(trimmed)
 
         if expanded.contains("/") {
@@ -265,8 +596,9 @@ nonisolated enum ACPExecutableResolver {
     }
 
     static func buildSearchPATH(
-        baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> String {
+        baseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+        shellOverride: String? = nil
+    ) async -> String {
         let home = NSHomeDirectory()
         var entries: [String] = []
 
@@ -280,7 +612,11 @@ nonisolated enum ACPExecutableResolver {
         }
 
         appendComponents(from: baseEnvironment["PATH"])
-        appendComponents(from: probeLoginShellPATHIfNeeded(environment: baseEnvironment))
+        let probed = await ACPLoginShellPATHCache.shared.resolve(
+            environment: baseEnvironment,
+            shellOverride: shellOverride
+        )
+        appendComponents(from: probed)
 
         let standardDirectories = [
             "/opt/homebrew/bin",
@@ -306,71 +642,121 @@ nonisolated enum ACPExecutableResolver {
         return entries.joined(separator: ":")
     }
 
-    private static func probeLoginShellPATHIfNeeded(
-        environment: [String: String]
-    ) -> String? {
-        cacheLock.lock()
-        if hasProbedLoginShell {
-            let cached = cachedLoginShellPATH
-            cacheLock.unlock()
-            return cached
+    /// プロファイル出力ノイズが前後に混じっても、センチネル間の PATH だけを安全に抽出する。
+    static func parseSentinelPATH(from output: String) -> String? {
+        guard let endRange = output.range(of: sentinelEnd, options: .backwards),
+              let startRange = output.range(
+                  of: sentinelStart,
+                  options: .backwards,
+                  range: output.startIndex..<endRange.lowerBound
+              ) else {
+            return nil
         }
-        cacheLock.unlock()
-
-        let probed = runLoginShellPATHProbe(environment: environment)
-
-        cacheLock.lock()
-        cachedLoginShellPATH = probed
-        hasProbedLoginShell = true
-        cacheLock.unlock()
-        return probed
+        let extracted = String(output[startRange.upperBound..<endRange.lowerBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return extracted.isEmpty ? nil : extracted
     }
 
-    private static func runLoginShellPATHProbe(
-        environment: [String: String]
-    ) -> String? {
-        let shellPath = environment["SHELL"].flatMap { path in
-            isExecutableFile(at: path) ? path : nil
-        } ?? "/bin/zsh"
+    static func probeArguments(forShellPath shellPath: String) -> [String] {
+        let name = URL(fileURLWithPath: shellPath).lastPathComponent.lowercased()
+        if name == "fish" {
+            return [
+                "-l",
+                "-c",
+                "printf '\(sentinelStart)%s\(sentinelEnd)' (string join : $PATH)",
+            ]
+        }
+        return [
+            "-l",
+            "-c",
+            "printf '\(sentinelStart)%s\(sentinelEnd)' \"$PATH\"",
+        ]
+    }
+
+    static func runLoginShellPATHProbe(
+        environment: [String: String],
+        shellOverride: String? = nil,
+        timeout: Duration = .seconds(3)
+    ) async -> String? {
+        let shellPath: String
+        if let shellOverride, isExecutableFile(at: shellOverride) {
+            shellPath = shellOverride
+        } else if let envShell = environment["SHELL"], isExecutableFile(at: envShell) {
+            shellPath = envShell
+        } else {
+            shellPath = "/bin/zsh"
+        }
         guard isExecutableFile(at: shellPath) else { return nil }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: shellPath)
-        process.arguments = ["-l", "-c", "printf '%s' \"$PATH\""]
         var probeEnv = environment
         probeEnv.removeValue(forKey: "DYLD_LIBRARY_PATH")
-        process.environment = probeEnv
 
-        let stdoutPipe = Pipe()
-        process.standardOutput = stdoutPipe
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-
-        let doneSemaphore = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in
-            doneSemaphore.signal()
-        }
-
+        let child: ACPChildProcess
         do {
-            try process.run()
+            child = try ACPChildProcess.spawn(
+                executableURL: URL(fileURLWithPath: shellPath),
+                arguments: probeArguments(forShellPath: shellPath),
+                environment: probeEnv,
+                workingDirectory: FileManager.default.temporaryDirectory
+            )
         } catch {
             return nil
         }
 
-        // ユーザーのシェル初期化が重い場合でもアプリを起動不能にしない。
-        let waitResult = doneSemaphore.wait(timeout: .now() + .seconds(3))
-        if waitResult == .timedOut {
-            if process.isRunning {
-                process.terminate()
-            }
+        // stdin をすぐ閉じて対話プロンプトで詰まらないようにする。
+        try? child.stdinWriteHandle.close()
+
+        // 64KB を超えるプロファイル出力でも詰まらないよう、stdout / stderr を並行ドレインする。
+        let stdoutBox = LockedCappedDataBuffer(maximumBytes: 256 * 1_024)
+        let stderrBox = LockedCappedDataBuffer(maximumBytes: 16 * 1_024)
+        let drainGroup = DispatchGroup()
+
+        drainGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            Self.drainHandle(child.stdoutReadHandle, into: stdoutBox)
+            drainGroup.leave()
+        }
+        drainGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            Self.drainHandle(child.stderrReadHandle, into: stderrBox)
+            drainGroup.leave()
+        }
+
+        let exitCode = await child.waitForExit(timeout: timeout)
+        if exitCode == nil {
+            await child.terminateProcessGroup(gracePeriod: .milliseconds(200))
             return nil
         }
 
-        guard process.terminationStatus == 0 else { return nil }
-        let data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (output?.isEmpty == false) ? output : nil
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            drainGroup.notify(queue: .global(qos: .utility)) {
+                continuation.resume()
+            }
+        }
+
+        guard exitCode == 0 else { return nil }
+        guard let output = String(data: stdoutBox.snapshotData(), encoding: .utf8) else {
+            return nil
+        }
+        return parseSentinelPATH(from: output)
+    }
+
+    private static func drainHandle(_ handle: FileHandle, into buffer: LockedCappedDataBuffer) {
+        let fd = handle.fileDescriptor
+        var chunk = [UInt8](repeating: 0, count: 4_096)
+        while true {
+            let bytesRead = Darwin.read(fd, &chunk, chunk.count)
+            if bytesRead > 0 {
+                buffer.append(Data(bytes: chunk, count: bytesRead))
+            } else if bytesRead == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        try? handle.close()
     }
 
     private static func expandTilde(_ path: String) -> String {
@@ -492,8 +878,10 @@ nonisolated enum ACPJSONValue: Sendable, Equatable {
 nonisolated final class ACPSummaryService: Sendable {
     /// 通常長の文字起こしは 1 回の session/prompt で処理し、この上限を超える場合だけ分割・統合する。
     static let defaultMaximumSinglePromptUTF8Bytes = 150_000
-    /// 接続テストの既定タイムアウト（npx 初回起動も考慮）。
-    static let defaultConnectionTestTimeout: Duration = .seconds(30)
+    /// 接続テストの既定タイムアウト（npx -y の初回パッケージ取得も考慮して 90 秒）。
+    static let defaultConnectionTestTimeout: Duration = .seconds(90)
+    /// 階層統合の非収束（無限ループ）を防ぐ最大ラウンド数。
+    static let maximumConsolidationRounds = 8
 
     private let maximumSinglePromptUTF8Bytes: Int
     private let diagnosticLog = DiagnosticLogger(category: "ACPSummary")
@@ -507,11 +895,15 @@ nonisolated final class ACPSummaryService: Sendable {
         configuration: ACPSummaryConfiguration,
         timeout: Duration = ACPSummaryService.defaultConnectionTestTimeout
     ) async throws -> ACPConnectionTestResult {
-        let resolution = try ACPExecutableResolver.resolve(command: configuration.command)
+        try Task.checkCancellation()
+        let resolution = try await ACPExecutableResolver.resolve(command: configuration.command)
         let isolatedCWD = try makeIsolatedDirectory(under: nil)
         defer { try? FileManager.default.removeItem(at: isolatedCWD) }
 
-        diagnosticLog.info("ACP 接続テスト開始 acpCommand=\(configuration.command)")
+        diagnosticLog.info(
+            "ACP 接続テスト開始 argumentCount=\(configuration.arguments.count)"
+                + " hasModelID=\(configuration.modelID != nil)"
+        )
 
         let client = ACPStdioClient(
             executableURL: resolution.executableURL,
@@ -523,30 +915,47 @@ nonisolated final class ACPSummaryService: Sendable {
             pidFileURL: nil
         )
 
-        return try await withTimeout(timeout, onTimeout: {
-            await client.shutdown(cancelSessionID: nil)
-        }) {
+        return try await withTaskCancellationHandler {
             do {
-                try await client.start()
-                let initInfo = try await client.initialize()
-                let sessionInfo = try await client.createSession(cwd: isolatedCWD)
-                if let modelID = configuration.modelID {
-                    try await client.configureModelIfRequested(
-                        sessionID: sessionInfo.sessionID,
-                        modelID: modelID,
-                        advertisedModelConfigID: sessionInfo.modelConfigID
+                let result = try await withTimeout(timeout, onTimeout: {
+                    await client.shutdown(
+                        cancelSessionID: true,
+                        pendingRequestError: ACPSummaryError.connectionTimedOut
+                    )
+                }) {
+                    try await client.start()
+                    let initInfo = try await client.initialize()
+                    let sessionInfo = try await client.createSession(cwd: isolatedCWD)
+                    if let modelID = configuration.modelID {
+                        try await client.configureModelIfRequested(
+                            sessionID: sessionInfo.sessionID,
+                            modelID: modelID,
+                            advertisedModelConfigID: sessionInfo.modelConfigID
+                        )
+                    }
+                    await client.shutdown(cancelSessionID: false)
+                    self.diagnosticLog.info("ACP 接続テスト成功")
+                    return ACPConnectionTestResult(
+                        agentName: initInfo.agentName,
+                        agentVersion: initInfo.agentVersion,
+                        resolvedExecutablePath: resolution.executableURL.path
                     )
                 }
-                await client.shutdown(cancelSessionID: nil)
-                self.diagnosticLog.info("ACP 接続テスト成功")
-                return ACPConnectionTestResult(
-                    agentName: initInfo.agentName,
-                    agentVersion: initInfo.agentVersion,
-                    resolvedExecutablePath: resolution.executableURL.path
-                )
+                await client.shutdown(cancelSessionID: false)
+                return result
             } catch {
-                await client.shutdown(cancelSessionID: nil)
+                await client.shutdown(cancelSessionID: Task.isCancelled)
+                if Task.isCancelled, !(error is ACPSummaryError) {
+                    throw CancellationError()
+                }
                 throw error
+            }
+        } onCancel: {
+            Task.detached(priority: .userInitiated) {
+                await client.shutdown(
+                    cancelSessionID: true,
+                    pendingRequestError: CancellationError()
+                )
             }
         }
     }
@@ -558,14 +967,11 @@ nonisolated final class ACPSummaryService: Sendable {
         workingDirectory: URL? = nil
     ) async throws -> SummarizeResult {
         try Task.checkCancellation()
-        let resolution = try ACPExecutableResolver.resolve(command: configuration.command)
+        let resolution = try await ACPExecutableResolver.resolve(command: configuration.command)
 
         let pidFileURL = workingDirectory?.appendingPathComponent("acp.pid")
         if let pidFileURL {
-            await Self.terminateStaleACPProcess(
-                identifierURL: pidFileURL,
-                expectedExecutableURL: resolution.executableURL
-            )
+            await Self.terminateStaleACPProcess(identifierURL: pidFileURL)
         }
 
         let isolatedCWD = try makeIsolatedDirectory(under: workingDirectory)
@@ -583,7 +989,7 @@ nonisolated final class ACPSummaryService: Sendable {
         )
         diagnosticLog.info(
             "ACP 要約開始 chunkCount=\(transcriptChunks.count) chunkBudget=\(chunkBudget)"
-                + " acpCommand=\(configuration.command)"
+                + " hasModelID=\(configuration.modelID != nil)"
         )
 
         if transcriptChunks.count == 1, let singleChunk = transcriptChunks.first {
@@ -598,6 +1004,7 @@ nonisolated final class ACPSummaryService: Sendable {
             return SummaryPromptBuilder.parseSummarizeResult(raw)
         }
 
+        let partialCap = Self.consolidatedItemByteCap(for: chunkBudget)
         var partialSummaries: [String] = []
         partialSummaries.reserveCapacity(transcriptChunks.count)
         for (index, chunk) in transcriptChunks.enumerated() {
@@ -615,10 +1022,7 @@ nonisolated final class ACPSummaryService: Sendable {
                 stage: "部分要約\(index + 1)/\(transcriptChunks.count)"
             )
             partialSummaries.append(
-                SummaryPromptBuilder.prefix(
-                    raw,
-                    maximumUTF8Bytes: max(1_024, chunkBudget / 2)
-                )
+                SummaryPromptBuilder.prefix(raw, maximumUTF8Bytes: partialCap)
             )
         }
 
@@ -641,6 +1045,12 @@ nonisolated final class ACPSummaryService: Sendable {
         return SummaryPromptBuilder.parseSummarizeResult(raw)
     }
 
+    /// 統合後の 1 要素あたり上限。見出しオーバーヘッドを差し引いても確実に収束する値に抑える。
+    static func consolidatedItemByteCap(for inputByteBudget: Int) -> Int {
+        let usable = max(256, inputByteBudget - 128)
+        return max(128, min(usable / 3, inputByteBudget / 3))
+    }
+
     private func consolidate(
         _ summaries: [String],
         configuration: ACPSummaryConfiguration,
@@ -650,12 +1060,23 @@ nonisolated final class ACPSummaryService: Sendable {
         inputByteBudget: Int
     ) async throws -> String {
         var current = summaries
+        let itemCap = Self.consolidatedItemByteCap(for: inputByteBudget)
+        var round = 0
+
         while true {
             try Task.checkCancellation()
             let combined = SummaryPromptBuilder.numberedSections(current)
             if combined.utf8.count <= inputByteBudget {
                 return combined
             }
+            if round >= Self.maximumConsolidationRounds {
+                diagnosticLog.warning(
+                    "ACP 部分要約の統合が上限ラウンドに到達したため上限バイト数で確定します round=\(round)"
+                )
+                return SummaryPromptBuilder.prefix(combined, maximumUTF8Bytes: inputByteBudget)
+            }
+            round += 1
+
             let groups = SummaryPromptBuilder.chunk(
                 combined,
                 maximumUTF8Bytes: inputByteBudget
@@ -676,11 +1097,16 @@ nonisolated final class ACPSummaryService: Sendable {
                     stage: "部分要約の統合\(index + 1)/\(groups.count)"
                 )
                 next.append(
-                    SummaryPromptBuilder.prefix(
-                        raw,
-                        maximumUTF8Bytes: max(1_024, inputByteBudget / 2)
-                    )
+                    SummaryPromptBuilder.prefix(raw, maximumUTF8Bytes: itemCap)
                 )
+            }
+
+            let nextCombined = SummaryPromptBuilder.numberedSections(next)
+            if nextCombined.utf8.count >= combined.utf8.count {
+                diagnosticLog.warning(
+                    "ACP 部分要約の統合で入力サイズが縮小しなかったため上限バイト数で確定します round=\(round)"
+                )
+                return SummaryPromptBuilder.prefix(nextCombined, maximumUTF8Bytes: inputByteBudget)
             }
             current = next
         }
@@ -723,7 +1149,7 @@ nonisolated final class ACPSummaryService: Sendable {
                     text: prompt,
                     stage: stage
                 )
-                await client.shutdown(cancelSessionID: nil)
+                await client.shutdown(cancelSessionID: false)
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 diagnosticLog.info(
                     "ACP 生成応答 stage=\(stage) characterCount=\(trimmed.count)"
@@ -733,20 +1159,19 @@ nonisolated final class ACPSummaryService: Sendable {
                     throw ACPSummaryError.emptyGeneration(stage: stage)
                 }
                 return trimmed
-            } catch is CancellationError {
-                await client.cancelAndShutdown()
-                throw CancellationError()
             } catch {
-                if Task.isCancelled {
-                    await client.cancelAndShutdown()
+                await client.shutdown(cancelSessionID: Task.isCancelled)
+                if Task.isCancelled, !(error is ACPSummaryError) {
                     throw CancellationError()
                 }
-                await client.shutdown(cancelSessionID: nil)
                 throw error
             }
         } onCancel: {
-            Task {
-                await client.cancelAndShutdown()
+            Task.detached(priority: .userInitiated) {
+                await client.shutdown(
+                    cancelSessionID: true,
+                    pendingRequestError: CancellationError()
+                )
             }
         }
     }
@@ -778,57 +1203,69 @@ nonisolated final class ACPSummaryService: Sendable {
                 await onTimeout()
                 throw ACPSummaryError.connectionTimedOut
             }
-            guard let first = try await group.next() else {
-                throw ACPSummaryError.connectionTimedOut
+            do {
+                guard let first = try await group.next() else {
+                    throw ACPSummaryError.connectionTimedOut
+                }
+                group.cancelAll()
+                return first
+            } catch {
+                group.cancelAll()
+                throw error
             }
-            group.cancelAll()
-            return first
         }
     }
 
-    /// アプリの強制終了後に残った同一実行パスの ACP プロセスだけを停止する。
-    private static func terminateStaleACPProcess(
-        identifierURL: URL,
-        expectedExecutableURL: URL
-    ) async {
-        guard let content = try? String(contentsOf: identifierURL, encoding: .utf8) else {
+    /// アプリの強制終了後に残った ACP プロセスグループを開始時刻・実体パス照合のうえで安全に停止する。
+    static func terminateStaleACPProcess(identifierURL: URL) async {
+        guard let data = try? Data(contentsOf: identifierURL) else {
             return
         }
-        let lines = content.split(separator: "\n").map(String.init)
-        guard let pidText = lines.first,
-              let pid = Int32(pidText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              pid > 1 else {
-            try? FileManager.default.removeItem(at: identifierURL)
-            return
-        }
-        let storedExecutablePath = lines.count > 1 ? lines[1] : expectedExecutableURL.path
+        defer { try? FileManager.default.removeItem(at: identifierURL) }
 
-        var pathBuffer = [CChar](repeating: 0, count: 4_096)
-        let pathLength = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
-        guard pathLength > 0 else {
-            try? FileManager.default.removeItem(at: identifierURL)
+        guard let metadata = try? JSONDecoder().decode(ACPProcessMetadata.self, from: data),
+              metadata.pid > 1,
+              metadata.pgid > 1 else {
             return
         }
-        let runningPath = String(cString: pathBuffer)
-        let runningStandardized = URL(fileURLWithPath: runningPath).resolvingSymlinksInPath().standardizedFileURL
-        let expectedStandardized = URL(fileURLWithPath: storedExecutablePath).resolvingSymlinksInPath().standardizedFileURL
-        guard runningStandardized == expectedStandardized else {
-            try? FileManager.default.removeItem(at: identifierURL)
+
+        // プロセス開始時刻（マイクロ秒精度）を照合し、OS に再利用された別プロセスを誤爆しないようにする。
+        // execve を挟む shebang（#!/usr/bin/env python3）や shim でも同一プロセスは開始時刻を保持する。
+        guard let currentStart = ACPChildProcess.processStartTime(pid: metadata.pid),
+              currentStart.seconds == metadata.startSeconds,
+              currentStart.microseconds == metadata.startMicroseconds else {
             return
+        }
+
+        // initialize 完了後に記録した実体バイナリパスがある場合はそれも一致確認する。
+        if let expectedPath = metadata.postInitExecutablePath,
+           let runningPath = ACPChildProcess.processExecutablePath(pid: metadata.pid) {
+            let expectedStd = URL(fileURLWithPath: expectedPath).resolvingSymlinksInPath().standardizedFileURL
+            let runningStd = URL(fileURLWithPath: runningPath).resolvingSymlinksInPath().standardizedFileURL
+            guard expectedStd == runningStd else {
+                return
+            }
         }
 
         let logger = DiagnosticLogger(category: "ACPSummary")
-        logger.warning("前回終了時に残った ACP プロセスを停止 pid=\(pid)")
-        _ = Darwin.kill(pid, SIGTERM)
+        logger.warning("前回終了時に残った ACP プロセスグループを停止 pid=\(metadata.pid)")
+        _ = Darwin.kill(-metadata.pgid, SIGTERM)
         for _ in 0..<20 {
-            guard Darwin.kill(pid, 0) == 0 else { break }
+            if Darwin.kill(-metadata.pgid, 0) != 0 && errno != EPERM {
+                return
+            }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        if Darwin.kill(pid, 0) == 0 {
-            logger.warning("残留 ACP プロセスが終了しないため強制停止 pid=\(pid)")
-            _ = Darwin.kill(pid, SIGKILL)
+        if Darwin.kill(-metadata.pgid, 0) == 0 || errno == EPERM {
+            logger.warning("残留 ACP プロセスグループが終了しないため強制停止 pid=\(metadata.pid)")
+            _ = Darwin.kill(-metadata.pgid, SIGKILL)
+            for _ in 0..<10 {
+                if Darwin.kill(-metadata.pgid, 0) != 0 && errno != EPERM {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
         }
-        try? FileManager.default.removeItem(at: identifierURL)
     }
 }
 
@@ -852,15 +1289,20 @@ private actor ACPStdioClient {
     private let pidFileURL: URL?
     private let diagnosticLog = DiagnosticLogger(category: "ACPSummary")
 
-    private var process: Process?
+    private var childProcess: ACPChildProcess?
     private var stdinHandle: FileHandle?
     private var nextRequestID: Int = 1
     private var pendingRequests: [Int: CheckedContinuation<ACPJSONValue, Error>] = [:]
     private var readerTask: Task<Void, Never>?
     private var activeSessionID: String?
     private var collectedChunks: [String] = []
-    private let stderrBuffer = LockedStderrBuffer(maximumBytes: 32_768)
+    private let stderrBuffer = LockedCappedDataBuffer(maximumBytes: 32_768)
+    private var stderrDone = false
+    private var stderrWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var hasStdoutEnded = false
     private var isShutDown = false
+    private var shutdownError: Error = CancellationError()
+    private var shutdownTask: Task<Void, Never>?
 
     init(
         executableURL: URL,
@@ -877,48 +1319,39 @@ private actor ACPStdioClient {
     }
 
     func start() throws {
-        let process = Process()
-        process.executableURL = executableURL
-        process.arguments = arguments
-        process.environment = environment
-        process.currentDirectoryURL = workingDirectory
-
-        let stdinPipe = Pipe()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.standardInput = stdinPipe
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-
-        // 子プロセス終了後に stdin へ書き込んでも SIGPIPE でアプリ全体が落ちないようにする。
-        _ = fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-
-        do {
-            try process.run()
-        } catch {
-            throw ACPSummaryError.processLaunchFailed(error.localizedDescription)
+        // onCancel 等による先行 shutdown 後に起動してリークする競合を確実に防ぐ。
+        guard !isShutDown else {
+            throw shutdownError
         }
+        try Task.checkCancellation()
 
-        self.process = process
-        self.stdinHandle = stdinPipe.fileHandleForWriting
+        let child = try ACPChildProcess.spawn(
+            executableURL: executableURL,
+            arguments: arguments,
+            environment: environment,
+            workingDirectory: workingDirectory
+        )
+
+        self.childProcess = child
+        self.stdinHandle = child.stdinWriteHandle
 
         if let pidFileURL {
-            let pidRecord = "\(process.processIdentifier)\n\(executableURL.path)"
-            try? pidRecord.write(to: pidFileURL, atomically: true, encoding: .utf8)
+            let metadata = child.captureMetadata()
+            if let encoded = try? JSONEncoder().encode(metadata) {
+                try? encoded.write(to: pidFileURL, options: .atomic)
+            }
         }
 
-        // 親側では不要な端を閉じて EOF を正しく検知できるようにする。
-        try? stdinPipe.fileHandleForReading.close()
-        try? stdoutPipe.fileHandleForWriting.close()
-        try? stderrPipe.fileHandleForWriting.close()
-
-        let stderrReadHandle = stderrPipe.fileHandleForReading
+        let stderrReadHandle = child.stderrReadHandle
         let stderrBuffer = self.stderrBuffer
-        DispatchQueue.global(qos: .utility).async {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
             Self.drainStderr(handle: stderrReadHandle, into: stderrBuffer)
+            Task.detached(priority: .utility) {
+                await self?.markStderrEnded()
+            }
         }
 
-        let stdoutReadHandle = stdoutPipe.fileHandleForReading
+        let stdoutReadHandle = child.stdoutReadHandle
         let lineStream = AsyncStream<Data> { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 Self.readLines(from: stdoutReadHandle) { lineData in
@@ -953,6 +1386,13 @@ private actor ACPStdioClient {
             ]),
         ])
         let result = try await sendRequest(method: "initialize", params: params)
+        // env/shim の exec 完了後の実体バイナリパスで PID メタデータを更新しておく。
+        if let pidFileURL, let childProcess {
+            let metadata = childProcess.captureMetadata(postInit: true)
+            if let encoded = try? JSONEncoder().encode(metadata) {
+                try? encoded.write(to: pidFileURL, options: .atomic)
+            }
+        }
         let agentInfo = result.objectValue?["agentInfo"]?.objectValue
         return InitializeInfo(
             agentName: agentInfo?["name"]?.stringValue,
@@ -1057,8 +1497,12 @@ private actor ACPStdioClient {
         ])
         let result = try await sendRequest(method: "session/prompt", params: params)
         let stopReason = result.objectValue?["stopReason"]?.stringValue
-        if stopReason == "cancelled", Task.isCancelled {
-            throw CancellationError()
+        if stopReason == "cancelled" {
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            diagnosticLog.error("ACP エージェントが要求外に要約生成を中断しました stage=\(stage)")
+            throw ACPSummaryError.generationCancelledByAgent(stage: stage)
         }
 
         let joined = collectedChunks.joined()
@@ -1076,67 +1520,79 @@ private actor ACPStdioClient {
         return ""
     }
 
-    func cancelAndShutdown() async {
-        await shutdown(cancelSessionID: activeSessionID)
-    }
+    /// 何度呼ばれても単一の非キャンセル Task へ集約し、全呼び出し元がプロセスグループ終了完了まで必ず待機する。
+    func shutdown(
+        cancelSessionID: Bool,
+        pendingRequestError: Error = CancellationError()
+    ) async {
+        if let existingTask = shutdownTask {
+            await existingTask.value
+            return
+        }
 
-    func shutdown(cancelSessionID: String?) async {
-        guard !isShutDown else { return }
         isShutDown = true
-
-        if let sessionID = cancelSessionID, process?.isRunning == true {
-            try? writeJSON(.object([
-                "jsonrpc": .string("2.0"),
-                "method": .string("session/cancel"),
-                "params": .object([
-                    "sessionId": .string(sessionID),
-                ]),
-            ]))
-            try? await Task.sleep(for: .milliseconds(200))
-        }
-
-        if let stdinHandle {
-            try? stdinHandle.close()
-            self.stdinHandle = nil
-        }
-
-        if let process, process.isRunning {
-            // stdin クローズ後の自発的な終了を少し待つ
-            for _ in 0..<10 {
-                guard process.isRunning else { break }
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            if process.isRunning {
-                process.terminate()
-                for _ in 0..<20 {
-                    guard process.isRunning else { break }
-                    try? await Task.sleep(for: .milliseconds(50))
-                }
-            }
-            if process.isRunning {
-                _ = Darwin.kill(process.processIdentifier, SIGKILL)
-            }
-        }
+        shutdownError = pendingRequestError
 
         let pending = pendingRequests
         pendingRequests.removeAll()
         for (_, continuation) in pending {
-            continuation.resume(throwing: CancellationError())
+            continuation.resume(throwing: pendingRequestError)
         }
 
-        readerTask?.cancel()
+        let sessionToCancel = cancelSessionID ? activeSessionID : nil
+        let handleToClose = stdinHandle
+        stdinHandle = nil
+        let childToStop = childProcess
+        childProcess = nil
+        let readerToCancel = readerTask
         readerTask = nil
-        process = nil
-        if let pidFileURL {
-            try? FileManager.default.removeItem(at: pidFileURL)
+        let pidURL = pidFileURL
+
+        let task = Task.detached(priority: .userInitiated) {
+            if let sessionID = sessionToCancel,
+               let handle = handleToClose,
+               childToStop?.isRunning == true {
+                let cancelPayload: ACPJSONValue = .object([
+                    "jsonrpc": .string("2.0"),
+                    "method": .string("session/cancel"),
+                    "params": .object([
+                        "sessionId": .string(sessionID),
+                    ]),
+                ])
+                if var data = try? cancelPayload.encodeToData() {
+                    data.append(0x0A)
+                    try? handle.write(contentsOf: data)
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+
+            if let handle = handleToClose {
+                try? handle.close()
+            }
+
+            if let child = childToStop {
+                // stdin クローズ後の自発的終了を少し待ち、残っていればプロセスグループごと停止する。
+                _ = await child.waitForExit(timeout: .milliseconds(400))
+                await child.terminateProcessGroup(gracePeriod: .milliseconds(800))
+            }
+
+            readerToCancel?.cancel()
+            if let pidURL {
+                try? FileManager.default.removeItem(at: pidURL)
+            }
         }
+        shutdownTask = task
+        await task.value
     }
 
     // MARK: - JSON-RPC Framing
 
     private func sendRequest(method: String, params: ACPJSONValue) async throws -> ACPJSONValue {
-        guard !isShutDown, process?.isRunning == true else {
-            throw makeUnexpectedExitError()
+        if isShutDown {
+            throw shutdownError
+        }
+        guard !hasStdoutEnded, childProcess?.isRunning == true else {
+            throw await makeUnexpectedExitError()
         }
         let id = nextRequestID
         nextRequestID += 1
@@ -1148,29 +1604,32 @@ private actor ACPStdioClient {
             "params": params,
         ])
 
+        do {
+            try writeJSON(payload)
+        } catch {
+            throw await makeUnexpectedExitError()
+        }
+
         return try await withCheckedThrowingContinuation { continuation in
-            pendingRequests[id] = continuation
-            do {
-                try writeJSON(payload)
-            } catch {
-                if let pending = pendingRequests.removeValue(forKey: id) {
-                    pending.resume(throwing: error)
-                }
+            if isShutDown {
+                continuation.resume(throwing: shutdownError)
+                return
             }
+            if hasStdoutEnded {
+                continuation.resume(throwing: ACPSummaryError.processExitedUnexpectedly(exitCode: nil, stderr: nil))
+                return
+            }
+            pendingRequests[id] = continuation
         }
     }
 
     private func writeJSON(_ value: ACPJSONValue) throws {
         guard let stdinHandle else {
-            throw makeUnexpectedExitError()
+            throw ACPSummaryError.processExitedUnexpectedly(exitCode: nil, stderr: nil)
         }
         var data = try value.encodeToData()
         data.append(0x0A)
-        do {
-            try stdinHandle.write(contentsOf: data)
-        } catch {
-            throw makeUnexpectedExitError()
-        }
+        try stdinHandle.write(contentsOf: data)
     }
 
     private func handleIncomingLine(_ lineData: Data) {
@@ -1204,7 +1663,7 @@ private actor ACPStdioClient {
 
         // 2. Agent -> Client Request (id と method の両方がある)
         if let idValue, let method {
-            handleAgentRequest(id: idValue, method: method)
+            handleAgentRequest(id: idValue, method: method, params: dict["params"])
             return
         }
 
@@ -1214,16 +1673,26 @@ private actor ACPStdioClient {
         }
     }
 
-    private func handleAgentRequest(id: ACPJSONValue, method: String) {
+    private func handleAgentRequest(id: ACPJSONValue, method: String, params: ACPJSONValue?) {
         if method == "session/request_permission" {
-            diagnosticLog.info("ACP エージェントの権限要求を自動拒否しました")
+            let outcome: ACPJSONValue
+            if let optionID = Self.selectRejectOptionID(from: params) {
+                diagnosticLog.info("ACP エージェントの権限要求を reject オプションで自動拒否しました")
+                outcome = .object([
+                    "outcome": .string("selected"),
+                    "optionId": .string(optionID),
+                ])
+            } else {
+                diagnosticLog.info("ACP エージェントの権限要求を cancelled で自動拒否しました")
+                outcome = .object([
+                    "outcome": .string("cancelled"),
+                ])
+            }
             try? writeJSON(.object([
                 "jsonrpc": .string("2.0"),
                 "id": id,
                 "result": .object([
-                    "outcome": .object([
-                        "outcome": .string("cancelled"),
-                    ]),
+                    "outcome": outcome,
                 ]),
             ]))
             return
@@ -1238,6 +1707,28 @@ private actor ACPStdioClient {
                 "message": .string("Method not supported by MeetingScribe"),
             ]),
         ]))
+    }
+
+    private static func selectRejectOptionID(from params: ACPJSONValue?) -> String? {
+        guard let options = params?.objectValue?["options"]?.arrayValue else {
+            return nil
+        }
+        var rejectAlwaysID: String?
+        for option in options {
+            guard let dict = option.objectValue,
+                  let kind = dict["kind"]?.stringValue,
+                  let optionID = dict["optionId"]?.stringValue,
+                  !optionID.isEmpty else {
+                continue
+            }
+            if kind == "reject_once" {
+                return optionID
+            }
+            if kind == "reject_always", rejectAlwaysID == nil {
+                rejectAlwaysID = optionID
+            }
+        }
+        return rejectAlwaysID
     }
 
     private func handleAgentNotification(method: String, params: ACPJSONValue?) {
@@ -1266,14 +1757,14 @@ private actor ACPStdioClient {
     }
 
     private func handleStdoutEOF() async {
+        // pendingRequests が空でも EOF 発生を必ず記録し、後続の sendRequest がデッドロックしないようにする。
+        hasStdoutEnded = true
         guard !pendingRequests.isEmpty else { return }
-        if let process, process.isRunning {
-            for _ in 0..<20 {
-                guard process.isRunning else { break }
-                try? await Task.sleep(for: .milliseconds(25))
-            }
+        if let childProcess {
+            _ = await childProcess.waitForExit(timeout: .milliseconds(500))
         }
-        let error = makeUnexpectedExitError()
+        await waitForStderrEOF(timeout: .milliseconds(200))
+        let error = await makeUnexpectedExitError()
         let pending = pendingRequests
         pendingRequests.removeAll()
         for (_, continuation) in pending {
@@ -1281,17 +1772,65 @@ private actor ACPStdioClient {
         }
     }
 
-    private func makeUnexpectedExitError() -> Error {
+    private func markStderrEnded() {
+        stderrDone = true
+        let waiters = Array(stderrWaiters.values)
+        stderrWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    private func cancelStderrWaiter(id: UUID) {
+        if let waiter = stderrWaiters.removeValue(forKey: id) {
+            waiter.resume()
+        }
+    }
+
+    private func waitForStderrEOF(timeout: Duration) async {
+        guard !stderrDone else { return }
+        let waiterID = UUID()
+        let timeoutTask = Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.cancelStderrWaiter(id: waiterID)
+        }
+        defer { timeoutTask.cancel() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if stderrDone || Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                stderrWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            Task.detached(priority: .utility) { [weak self] in
+                await self?.cancelStderrWaiter(id: waiterID)
+            }
+        }
+    }
+
+    private func makeUnexpectedExitError() async -> Error {
+        if isShutDown {
+            return shutdownError
+        }
         if Task.isCancelled {
             return CancellationError()
         }
         let exitCode: Int?
-        if let process, !process.isRunning {
-            exitCode = Int(process.terminationStatus)
+        if let childProcess {
+            if let status = childProcess.terminationStatus {
+                exitCode = Int(status)
+            } else if let status = await childProcess.waitForExit(timeout: .milliseconds(200)) {
+                exitCode = Int(status)
+            } else {
+                exitCode = nil
+            }
         } else {
             exitCode = nil
         }
-        let stderr = stderrBuffer.snapshotText()
+        await waitForStderrEOF(timeout: .milliseconds(200))
+        let stderr = stderrBuffer.snapshotUTF8Prefix(400)
         return ACPSummaryError.processExitedUnexpectedly(
             exitCode: exitCode,
             stderr: stderr.isEmpty ? nil : stderr
@@ -1334,7 +1873,7 @@ private actor ACPStdioClient {
 
     private nonisolated static func drainStderr(
         handle: FileHandle,
-        into buffer: LockedStderrBuffer
+        into buffer: LockedCappedDataBuffer
     ) {
         let fd = handle.fileDescriptor
         var chunk = [UInt8](repeating: 0, count: 4_096)
@@ -1354,7 +1893,7 @@ private actor ACPStdioClient {
     }
 }
 
-private nonisolated final class LockedStderrBuffer: @unchecked Sendable {
+private nonisolated final class LockedCappedDataBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private let maximumBytes: Int
     private var data = Data()
@@ -1371,13 +1910,18 @@ private nonisolated final class LockedStderrBuffer: @unchecked Sendable {
         data.append(chunk.prefix(remaining))
     }
 
-    func snapshotText() -> String {
+    func snapshotData() -> Data {
         lock.lock()
         let copy = data
         lock.unlock()
+        return copy
+    }
+
+    func snapshotUTF8Prefix(_ maxCharacters: Int) -> String {
+        let copy = snapshotData()
         let text = String(data: copy, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return String(text.prefix(400))
+        return String(text.prefix(maxCharacters))
     }
 }
 
@@ -1392,12 +1936,38 @@ nonisolated enum ACPSummaryError: Error, LocalizedError, Equatable {
     case rpcError(code: Int, message: String)
     case processExitedUnexpectedly(exitCode: Int?, stderr: String?)
     case emptyGeneration(stage: String)
+    case generationCancelledByAgent(stage: String)
 
+    /// JSON-RPC 標準の Method not found (-32601) のみをメソッド未対応とみなす。
     var isMethodNotFound: Bool {
         if case .rpcError(let code, _) = self {
-            return code == -32_601 || code == -32_002
+            return code == -32_601
         }
         return false
+    }
+
+    /// 診断ログ・Sentry 送信用。raw stderr / raw RPC message / raw command を含めない。
+    var diagnosticDescription: String {
+        switch self {
+        case .commandNotConfigured:
+            "ACPSummaryError.commandNotConfigured"
+        case .executableNotFound:
+            "ACPSummaryError.executableNotFound"
+        case .processLaunchFailed:
+            "ACPSummaryError.processLaunchFailed"
+        case .connectionTimedOut:
+            "ACPSummaryError.connectionTimedOut"
+        case .invalidProtocolResponse:
+            "ACPSummaryError.invalidProtocolResponse"
+        case .rpcError(let code, _):
+            "ACPSummaryError.rpcError(code=\(code))"
+        case .processExitedUnexpectedly(let exitCode, _):
+            "ACPSummaryError.processExitedUnexpectedly(exitCode=\(exitCode.map(String.init) ?? "nil"))"
+        case .emptyGeneration(let stage):
+            "ACPSummaryError.emptyGeneration(stage=\(stage))"
+        case .generationCancelledByAgent(let stage):
+            "ACPSummaryError.generationCancelledByAgent(stage=\(stage))"
+        }
     }
 
     var errorDescription: String? {
@@ -1426,6 +1996,8 @@ nonisolated enum ACPSummaryError: Error, LocalizedError, Equatable {
             return text
         case .emptyGeneration(let stage):
             return "ACP エージェントが空の応答を返しました（\(stage)）。エージェントの設定や認証状態を確認してからやり直してください。"
+        case .generationCancelledByAgent(let stage):
+            return "ACP エージェントが要約生成を中断しました（\(stage)）。権限設定やエージェントの状態を確認してからやり直してください。"
         }
     }
 }

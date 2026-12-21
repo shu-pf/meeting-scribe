@@ -50,6 +50,9 @@ struct FirstLaunchGuidanceView: View {
         .onChange(of: sendsErrorReports) { _, enabled in
             CrashReporter.setEnabled(enabled)
         }
+        .onDisappear {
+            viewModel.cancelACPConnectionTest()
+        }
         .interactiveDismissDisabled(true)
     }
 
@@ -376,7 +379,7 @@ private struct InitialSetupSummaryStep: View {
                 }
             }
             .pickerStyle(.segmented)
-            .disabled(viewModel.isDownloadingSummaryModel)
+            .disabled(viewModel.isDownloadingSummaryModel || viewModel.isTestingACPConnection)
 
             switch viewModel.summaryChoice {
             case .ollama:
@@ -484,7 +487,7 @@ private struct InitialSetupSummaryStep: View {
                     selection: Binding(
                         get: { viewModel.acpAgentPreset },
                         set: { preset in
-                            Task { await viewModel.selectACPAgentPreset(preset) }
+                            viewModel.selectACPAgentPreset(preset)
                         }
                     )
                 ) {
@@ -493,6 +496,7 @@ private struct InitialSetupSummaryStep: View {
                     }
                 }
                 .labelsHidden()
+                .disabled(viewModel.isTestingACPConnection)
             }
 
             Text(viewModel.acpAgentPreset.hint)
@@ -507,28 +511,30 @@ private struct InitialSetupSummaryStep: View {
                     text: Binding(
                         get: { viewModel.acpCommand },
                         set: { value in
-                            Task { await viewModel.setACPCommand(value) }
+                            viewModel.updateACPCommand(value)
                         }
                     )
                 )
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospaced())
+                .disabled(viewModel.isTestingACPConnection)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("引数")
                     .font(.caption.bold())
                 TextField(
-                    "例: -y @zed-industries/claude-agent-acp",
+                    "例: -y @agentclientprotocol/claude-agent-acp",
                     text: Binding(
                         get: { viewModel.acpArguments },
                         set: { value in
-                            Task { await viewModel.setACPArguments(value) }
+                            viewModel.updateACPArguments(value)
                         }
                     )
                 )
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospaced())
+                .disabled(viewModel.isTestingACPConnection)
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -539,12 +545,13 @@ private struct InitialSetupSummaryStep: View {
                     text: Binding(
                         get: { viewModel.acpModelID },
                         set: { value in
-                            Task { await viewModel.setACPModelID(value) }
+                            viewModel.updateACPModelID(value)
                         }
                     )
                 )
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospaced())
+                .disabled(viewModel.isTestingACPConnection)
             }
 
             if !viewModel.acpConfiguration.displayCommandLine.isEmpty {
@@ -556,7 +563,7 @@ private struct InitialSetupSummaryStep: View {
 
             HStack(spacing: 10) {
                 Button("接続テスト") {
-                    Task { await viewModel.testACPConnection() }
+                    viewModel.testACPConnection()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(
@@ -567,9 +574,13 @@ private struct InitialSetupSummaryStep: View {
                 if viewModel.isTestingACPConnection {
                     ProgressView()
                         .controlSize(.small)
-                    Text("接続を確認しています…")
+                    Text("接続を確認しています…（npx 初回起動時は数十秒かかる場合があります）")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Button("中止") {
+                        viewModel.cancelACPConnectionTest()
+                    }
+                    .controlSize(.small)
                 }
             }
 

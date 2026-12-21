@@ -74,7 +74,7 @@ private enum PipelineJobStoreCheck {
                 skipsSummary: false,
                 summaryProvider: "acp",
                 acpCommand: "npx",
-                acpArguments: ["-y", "@zed-industries/claude-agent-acp"],
+                acpArguments: ["-y", "@agentclientprotocol/claude-agent-acp"],
                 acpModelID: "claude-sonnet-4-5"
             )
             try await store.upsert(acpJob)
@@ -88,7 +88,7 @@ private enum PipelineJobStoreCheck {
             try require(
                 loadedACP.summaryProvider == "acp"
                     && loadedACP.acpCommand == "npx"
-                    && loadedACP.acpArguments == ["-y", "@zed-industries/claude-agent-acp"]
+                    && loadedACP.acpArguments == ["-y", "@agentclientprotocol/claude-agent-acp"]
                     && loadedACP.acpModelID == "claude-sonnet-4-5",
                 "ACP スナップショット設定が永続化されませんでした"
             )

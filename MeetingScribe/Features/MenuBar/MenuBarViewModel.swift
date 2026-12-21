@@ -1129,6 +1129,9 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private nonisolated static func describeError(_ error: Error) -> String {
+        if let acpError = error as? ACPSummaryError {
+            return "domain=ACPSummaryError description=\(acpError.diagnosticDescription)"
+        }
         let nsError = error as NSError
         return "domain=\(nsError.domain) code=\(nsError.code) description=\(nsError.localizedDescription)"
     }

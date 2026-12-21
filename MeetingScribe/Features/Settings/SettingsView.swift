@@ -41,6 +41,9 @@ struct SettingsView: View {
                 viewModel.showWhisperModelDownloadSheet = true
             }
         }
+        .onDisappear {
+            viewModel.cancelACPConnectionTest()
+        }
         .sheet(isPresented: $viewModel.showWhisperModelDownloadSheet) {
             WhisperModelDownloadView(
                 onComplete: { modelID in
@@ -199,7 +202,7 @@ private struct ModelSettingsTab: View {
                         Text(provider.displayName).tag(provider)
                     }
                 }
-                .disabled(viewModel.skipsSummary)
+                .disabled(viewModel.skipsSummary || viewModel.isTestingACPConnection)
 
                 if viewModel.summaryProvider == .ollama {
                     Picker(
@@ -232,9 +235,7 @@ private struct ModelSettingsTab: View {
                         selection: Binding(
                             get: { viewModel.acpAgentPreset },
                             set: { preset in
-                                Task {
-                                    await viewModel.selectACPAgentPreset(preset)
-                                }
+                                viewModel.selectACPAgentPreset(preset)
                             }
                         )
                     ) {
@@ -242,7 +243,7 @@ private struct ModelSettingsTab: View {
                             Text(preset.displayName).tag(preset)
                         }
                     }
-                    .disabled(viewModel.skipsSummary)
+                    .disabled(viewModel.skipsSummary || viewModel.isTestingACPConnection)
 
                     Text(viewModel.acpAgentPreset.hint)
                         .font(.caption)
@@ -253,39 +254,39 @@ private struct ModelSettingsTab: View {
                         text: Binding(
                             get: { viewModel.acpCommand },
                             set: { value in
-                                Task { await viewModel.setACPCommand(value) }
+                                viewModel.updateACPCommand(value)
                             }
                         ),
                         prompt: Text("例: npx / gemini / opencode / フルパス")
                     )
                     .font(.body.monospaced())
-                    .disabled(viewModel.skipsSummary)
+                    .disabled(viewModel.skipsSummary || viewModel.isTestingACPConnection)
 
                     TextField(
                         "引数",
                         text: Binding(
                             get: { viewModel.acpArguments },
                             set: { value in
-                                Task { await viewModel.setACPArguments(value) }
+                                viewModel.updateACPArguments(value)
                             }
                         ),
-                        prompt: Text("例: -y @zed-industries/claude-agent-acp")
+                        prompt: Text("例: -y @agentclientprotocol/claude-agent-acp")
                     )
                     .font(.body.monospaced())
-                    .disabled(viewModel.skipsSummary)
+                    .disabled(viewModel.skipsSummary || viewModel.isTestingACPConnection)
 
                     TextField(
                         "モデル ID（任意）",
                         text: Binding(
                             get: { viewModel.acpModelID },
                             set: { value in
-                                Task { await viewModel.setACPModelID(value) }
+                                viewModel.updateACPModelID(value)
                             }
                         ),
                         prompt: Text("空欄時はエージェント既定モデルを使用")
                     )
                     .font(.body.monospaced())
-                    .disabled(viewModel.skipsSummary)
+                    .disabled(viewModel.skipsSummary || viewModel.isTestingACPConnection)
 
                     if !viewModel.acpConfiguration.displayCommandLine.isEmpty {
                         LabeledContent("実行コマンド") {
@@ -298,7 +299,7 @@ private struct ModelSettingsTab: View {
 
                     HStack(spacing: 8) {
                         Button("接続テスト") {
-                            Task { await viewModel.testACPConnection() }
+                            viewModel.testACPConnection()
                         }
                         .disabled(
                             viewModel.skipsSummary
@@ -308,9 +309,13 @@ private struct ModelSettingsTab: View {
                         if viewModel.isTestingACPConnection {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("接続を確認しています…")
+                            Text("接続を確認しています…（npx 初回起動時は数十秒かかる場合があります）")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            Button("中止") {
+                                viewModel.cancelACPConnectionTest()
+                            }
+                            .controlSize(.small)
                         }
                     }
 
