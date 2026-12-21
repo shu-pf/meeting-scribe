@@ -185,29 +185,154 @@ private struct ModelSettingsTab: View {
                     )
                 )
                 Picker(
-                    "モデル",
+                    "要約エンジン",
                     selection: Binding(
-                        get: { viewModel.selectedSummaryModelID },
-                        set: { modelID in
+                        get: { viewModel.summaryProvider },
+                        set: { provider in
                             Task {
-                                await viewModel.setSelectedSummaryModelID(modelID)
+                                await viewModel.setSummaryProvider(provider)
                             }
                         }
                     )
                 ) {
-                    Text("未選択").tag("")
-                    ForEach(viewModel.summaryModelPickerIDs, id: \.self) { id in
-                        Text(id).tag(id)
+                    ForEach(SummaryProvider.allCases) { provider in
+                        Text(provider.displayName).tag(provider)
                     }
                 }
                 .disabled(viewModel.skipsSummary)
-                Text(
-                    viewModel.skipsSummary
-                        ? "録画と文字起こしだけを保存します。要約は録画履歴から後で作成できます。"
-                        : "長い文字起こしは自動的に分割・統合して要約します。"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+
+                if viewModel.summaryProvider == .ollama {
+                    Picker(
+                        "モデル",
+                        selection: Binding(
+                            get: { viewModel.selectedSummaryModelID },
+                            set: { modelID in
+                                Task {
+                                    await viewModel.setSelectedSummaryModelID(modelID)
+                                }
+                            }
+                        )
+                    ) {
+                        Text("未選択").tag("")
+                        ForEach(viewModel.summaryModelPickerIDs, id: \.self) { id in
+                            Text(id).tag(id)
+                        }
+                    }
+                    .disabled(viewModel.skipsSummary)
+                    Text(
+                        viewModel.skipsSummary
+                            ? "録画と文字起こしだけを保存します。要約は録画履歴から後で作成できます。"
+                            : "長い文字起こしは自動的に分割・統合して要約します。"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                } else {
+                    Picker(
+                        "エージェント",
+                        selection: Binding(
+                            get: { viewModel.acpAgentPreset },
+                            set: { preset in
+                                Task {
+                                    await viewModel.selectACPAgentPreset(preset)
+                                }
+                            }
+                        )
+                    ) {
+                        ForEach(ACPAgentPreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+                    .disabled(viewModel.skipsSummary)
+
+                    Text(viewModel.acpAgentPreset.hint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    TextField(
+                        "コマンド",
+                        text: Binding(
+                            get: { viewModel.acpCommand },
+                            set: { value in
+                                Task { await viewModel.setACPCommand(value) }
+                            }
+                        ),
+                        prompt: Text("例: npx / gemini / opencode / フルパス")
+                    )
+                    .font(.body.monospaced())
+                    .disabled(viewModel.skipsSummary)
+
+                    TextField(
+                        "引数",
+                        text: Binding(
+                            get: { viewModel.acpArguments },
+                            set: { value in
+                                Task { await viewModel.setACPArguments(value) }
+                            }
+                        ),
+                        prompt: Text("例: -y @zed-industries/claude-agent-acp")
+                    )
+                    .font(.body.monospaced())
+                    .disabled(viewModel.skipsSummary)
+
+                    TextField(
+                        "モデル ID（任意）",
+                        text: Binding(
+                            get: { viewModel.acpModelID },
+                            set: { value in
+                                Task { await viewModel.setACPModelID(value) }
+                            }
+                        ),
+                        prompt: Text("空欄時はエージェント既定モデルを使用")
+                    )
+                    .font(.body.monospaced())
+                    .disabled(viewModel.skipsSummary)
+
+                    if !viewModel.acpConfiguration.displayCommandLine.isEmpty {
+                        LabeledContent("実行コマンド") {
+                            Text(viewModel.acpConfiguration.displayCommandLine)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("接続テスト") {
+                            Task { await viewModel.testACPConnection() }
+                        }
+                        .disabled(
+                            viewModel.skipsSummary
+                                || !viewModel.acpConfiguration.isValid
+                                || viewModel.isTestingACPConnection
+                        )
+                        if viewModel.isTestingACPConnection {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("接続を確認しています…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let success = viewModel.acpConnectionTestSuccessMessage {
+                        Label(success, systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                    if let error = viewModel.acpConnectionTestErrorMessage {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+
+                    Text(
+                        viewModel.skipsSummary
+                            ? "録画と文字起こしだけを保存します。要約は録画履歴から後で作成できます。"
+                            : "選択した ACP エージェント経由で、文字起こしが外部クラウド等へ送信される場合があります。ツール実行やファイル操作の権限要求は自動的に拒否し、長い文字起こしは必要に応じて分割・統合して要約します。"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)

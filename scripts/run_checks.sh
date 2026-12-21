@@ -24,12 +24,14 @@ SWIFT_FLAGS=(
 )
 SUMMARY_SOURCES=(
   MeetingScribe/Services/SummaryService.swift
+  MeetingScribe/Services/ACPSummaryService.swift
   MeetingScribe/Services/DiagnosticLogger.swift
 )
 PIPELINE_SOURCES=(
   MeetingScribe/Domain/Pipeline/RecordingPipeline.swift
   MeetingScribe/Domain/Pipeline/PipelineJobStore.swift
   MeetingScribe/Services/SummaryService.swift
+  MeetingScribe/Services/ACPSummaryService.swift
   MeetingScribe/Services/TranscriptionService.swift
   MeetingScribe/Services/ElevenLabsScribeService.swift
   MeetingScribe/Services/WhisperModelStore.swift
@@ -38,7 +40,7 @@ PIPELINE_SOURCES=(
 )
 
 CHECK_NAMES=(
-  pipeline_job_store recording_history_store skip_summary privacy_scrubber
+  pipeline_job_store recording_history_store skip_summary privacy_scrubber acp_summary
   resummarize long_summary_input summary_input ollama_reconnect
   video_summary long_audio_extraction window_close_signal
 )
@@ -50,7 +52,7 @@ sources_for() {
     pipeline_job_store) SOURCES=(MeetingScribe/Domain/Pipeline/PipelineJobStore.swift) ;;
     recording_history_store) SOURCES=(MeetingScribe/Domain/History/RecordingHistoryStore.swift) ;;
     privacy_scrubber) SOURCES=(MeetingScribe/Services/PrivacyScrubber.swift) ;;
-    skip_summary | resummarize | video_summary) SOURCES=("${PIPELINE_SOURCES[@]}") ;;
+    skip_summary | resummarize | video_summary | acp_summary) SOURCES=("${PIPELINE_SOURCES[@]}") ;;
     long_summary_input | summary_input | ollama_reconnect) SOURCES=("${SUMMARY_SOURCES[@]}") ;;
     long_audio_extraction) SOURCES=(MeetingScribe/Services/AudioExtractor.swift MeetingScribe/Services/DiagnosticLogger.swift) ;;
     window_close_signal) SOURCES=() ;;
@@ -82,3 +84,4 @@ run_check pipeline_job_store
 run_check recording_history_store
 run_check skip_summary --no-ollama
 run_check privacy_scrubber
+run_check acp_summary

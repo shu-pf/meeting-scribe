@@ -40,6 +40,25 @@ enum InitialSetupStep: Int, CaseIterable, Sendable {
     }
 }
 
+enum InitialSetupSummaryChoice: String, CaseIterable, Identifiable, Sendable {
+    case ollama
+    case acp
+    case skip
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .ollama:
+            "Ollama（ローカル）"
+        case .acp:
+            "ACP エージェント"
+        case .skip:
+            "要約なし"
+        }
+    }
+}
+
 struct InitialSetupRecommendation: Sendable {
     static let whisperModelID = "large-v3-turbo"
 
@@ -80,8 +99,39 @@ final class InitialSetupViewModel {
     var summaryDownloadProgress: Double?
     var summaryDownloadStatus = ""
     var summaryErrorMessage: String?
+    var summaryChoice: InitialSetupSummaryChoice = .ollama
+    var acpAgentPreset: ACPAgentPreset = .claudeCode
+    var acpCommand: String = ACPAgentPreset.claudeCode.defaultCommand
+    var acpArguments: String = ACPAgentPreset.claudeCode.defaultArgumentsString
+    var acpModelID: String = ""
+    var isTestingACPConnection = false
+    var acpConnectionTestSuccessMessage: String?
+    var acpConnectionTestErrorMessage: String?
     var requiresOllamaUpdate = false
     var skipsSummary = false
+
+    var acpConfiguration: ACPSummaryConfiguration {
+        ACPSummaryConfiguration(
+            command: acpCommand,
+            arguments: ACPSummaryConfiguration.parseArguments(acpArguments),
+            modelID: acpModelID
+        )
+    }
+
+    var summaryCompletionLabel: String {
+        switch summaryChoice {
+        case .skip:
+            "要約: 作成しない（設定から変更できます）"
+        case .acp:
+            if acpAgentPreset == .custom {
+                "要約: ACP（\(acpConfiguration.command)）"
+            } else {
+                "要約: ACP（\(acpAgentPreset.displayName)）"
+            }
+        case .ollama:
+            "要約: \(recommendation.summaryModelID)"
+        }
+    }
 
     let recommendation: InitialSetupRecommendation
 
@@ -89,12 +139,14 @@ final class InitialSetupViewModel {
     private let whisperStore: WhisperModelStoreProtocol
     private let whisperDownloader: WhisperModelDownloader
     private let summaryService: SummaryServiceProtocol
+    private let acpSummaryService: ACPSummaryService
 
     init() {
         self.settings = SettingsService()
         self.whisperStore = WhisperModelStore.shared
         self.whisperDownloader = WhisperModelDownloader()
         self.summaryService = SummaryService()
+        self.acpSummaryService = ACPSummaryService()
         self.recommendation = .currentMac
     }
 
@@ -103,12 +155,14 @@ final class InitialSetupViewModel {
         whisperStore: WhisperModelStoreProtocol,
         whisperDownloader: WhisperModelDownloader,
         summaryService: SummaryServiceProtocol,
+        acpSummaryService: ACPSummaryService = ACPSummaryService(),
         recommendation: InitialSetupRecommendation
     ) {
         self.settings = settings
         self.whisperStore = whisperStore
         self.whisperDownloader = whisperDownloader
         self.summaryService = summaryService
+        self.acpSummaryService = acpSummaryService
         self.recommendation = recommendation
     }
 
@@ -123,7 +177,14 @@ final class InitialSetupViewModel {
         case .transcriptionModel:
             isWhisperModelInstalled
         case .summaryModel:
-            isSummaryModelInstalled || skipsSummary
+            switch summaryChoice {
+            case .ollama:
+                isSummaryModelInstalled
+            case .acp:
+                acpConfiguration.isValid && !isTestingACPConnection
+            case .skip:
+                true
+            }
         case .complete:
             false
         }
@@ -141,6 +202,18 @@ final class InitialSetupViewModel {
         currentStep = InitialSetupStep(rawValue: savedStepRawValue) ?? .welcome
         outputDirectoryPath = await settings.outputDirectoryURL?.path ?? ""
         skipsSummary = await settings.skipsSummary
+        let savedProvider = await settings.summaryProvider
+        acpAgentPreset = await settings.acpAgentPreset
+        acpCommand = await settings.acpCommand
+        acpArguments = await settings.acpArguments
+        acpModelID = await settings.acpModelID
+        if skipsSummary {
+            summaryChoice = .skip
+        } else if savedProvider == .acp {
+            summaryChoice = .acp
+        } else {
+            summaryChoice = .ollama
+        }
         refreshPermissionStatuses()
         isWhisperModelInstalled = await whisperStore.localFileURL(
             forModelID: InitialSetupRecommendation.whisperModelID
@@ -153,14 +226,108 @@ final class InitialSetupViewModel {
               let next = InitialSetupStep(rawValue: currentStep.rawValue + 1) else {
             return
         }
+        if currentStep == .summaryModel {
+            await persistSummarySelection()
+        }
         await settings.setInitialSetupStepRawValue(next.rawValue)
         currentStep = next
     }
 
+    func selectSummaryChoice(_ choice: InitialSetupSummaryChoice) async {
+        summaryChoice = choice
+        await persistSummarySelection()
+    }
+
+    func selectACPAgentPreset(_ preset: ACPAgentPreset) async {
+        acpAgentPreset = preset
+        await settings.setACPAgentPreset(preset)
+        if preset != .custom {
+            acpCommand = preset.defaultCommand
+            acpArguments = preset.defaultArgumentsString
+            await settings.setACPCommand(acpCommand)
+            await settings.setACPArguments(acpArguments)
+        }
+        acpConnectionTestSuccessMessage = nil
+        acpConnectionTestErrorMessage = nil
+    }
+
+    func setACPCommand(_ command: String) async {
+        acpCommand = command
+        await settings.setACPCommand(command)
+        await syncACPPresetFromCommandAndArguments()
+        acpConnectionTestSuccessMessage = nil
+        acpConnectionTestErrorMessage = nil
+    }
+
+    func setACPArguments(_ arguments: String) async {
+        acpArguments = arguments
+        await settings.setACPArguments(arguments)
+        await syncACPPresetFromCommandAndArguments()
+        acpConnectionTestSuccessMessage = nil
+        acpConnectionTestErrorMessage = nil
+    }
+
+    func setACPModelID(_ modelID: String) async {
+        acpModelID = modelID
+        await settings.setACPModelID(modelID)
+        acpConnectionTestSuccessMessage = nil
+        acpConnectionTestErrorMessage = nil
+    }
+
+    func testACPConnection() async {
+        guard !isTestingACPConnection else { return }
+        isTestingACPConnection = true
+        acpConnectionTestSuccessMessage = nil
+        acpConnectionTestErrorMessage = nil
+        defer { isTestingACPConnection = false }
+
+        do {
+            let result = try await acpSummaryService.testConnection(
+                configuration: acpConfiguration
+            )
+            acpConnectionTestSuccessMessage = result.displaySummary
+        } catch is CancellationError {
+            return
+        } catch {
+            acpConnectionTestErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func persistSummarySelection() async {
+        switch summaryChoice {
+        case .ollama:
+            skipsSummary = false
+            await settings.setSkipsSummary(false)
+            await settings.setSummaryProvider(.ollama)
+        case .acp:
+            skipsSummary = false
+            await settings.setSkipsSummary(false)
+            await settings.setSummaryProvider(.acp)
+            await settings.setACPAgentPreset(acpAgentPreset)
+            await settings.setACPCommand(acpCommand)
+            await settings.setACPArguments(acpArguments)
+            await settings.setACPModelID(acpModelID)
+        case .skip:
+            skipsSummary = true
+            await settings.setSkipsSummary(true)
+        }
+    }
+
+    private func syncACPPresetFromCommandAndArguments() async {
+        let matched = ACPAgentPreset.matching(
+            command: acpCommand,
+            arguments: ACPSummaryConfiguration.parseArguments(acpArguments)
+        )
+        if acpAgentPreset != matched {
+            acpAgentPreset = matched
+            await settings.setACPAgentPreset(matched)
+        }
+    }
+
     /// 要約モデルを用意せずに、文字起こしだけで使い始める
     func skipSummaryModel() async {
-        await settings.setSkipsSummary(true)
-        skipsSummary = true
+        summaryChoice = .skip
+        await persistSummarySelection()
         await moveForward()
     }
 
@@ -335,9 +502,11 @@ final class InitialSetupViewModel {
             await settings.setSelectedSummaryModelID(
                 recommendation.summaryModelID
             )
+            await settings.setSummaryProvider(.ollama)
             isSummaryModelInstalled = true
             await settings.setSkipsSummary(false)
             skipsSummary = false
+            summaryChoice = .ollama
             summaryDownloadProgress = 1
             summaryDownloadStatus = "ダウンロードが完了しました"
         } catch is CancellationError {
