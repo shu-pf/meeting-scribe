@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import select
+import subprocess
 import sys
 import time
 
@@ -44,6 +45,20 @@ def append_record(path: str | None, record: dict) -> None:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def spawn_grandchild_if_requested(grandchild_pid_file: str | None) -> None:
+    if not grandchild_pid_file:
+        return
+    # 親と同じプロセスグループで孫プロセスを起動し、グループ停止で一緒に終了することを検証する。
+    proc = subprocess.Popen(
+        ["sleep", "60"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    with open(grandchild_pid_file, "w", encoding="utf-8") as f:
+        f.write(str(proc.pid))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -52,22 +67,32 @@ def main() -> int:
         choices=[
             "normal",
             "permission-and-fs",
+            "permission-reject-always",
+            "unexpected-cancel",
+            "config-options",
+            "invalid-model",
             "empty",
             "crash",
             "rpc-error",
             "model-unsupported",
             "slow-cancel",
+            "hang-init",
             "record-prompts",
+            "verbose-partial",
+            "eof-after-init",
         ],
     )
     parser.add_argument("--record-file", default=None)
     parser.add_argument("--cancel-marker", default=None)
     parser.add_argument("--pid-file", default=None)
+    parser.add_argument("--grandchild-pid-file", default=None)
     args = parser.parse_args()
 
     if args.pid_file:
         with open(args.pid_file, "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
+
+    spawn_grandchild_if_requested(args.grandchild_pid_file)
 
     session_counter = 0
 
@@ -84,6 +109,10 @@ def main() -> int:
         params = msg.get("params") or {}
 
         if method == "initialize":
+            if args.mode == "hang-init":
+                # 応答せずに待機してタイムアウト・親キャンセルを検証する。
+                time.sleep(30.0)
+                return 0
             caps = params.get("clientCapabilities") or {}
             fs_caps = caps.get("fs") or {}
             if (
@@ -116,6 +145,10 @@ def main() -> int:
                     },
                 }
             )
+            if args.mode == "eof-after-init":
+                sys.stderr.write("closed immediately after initialize\n")
+                sys.stderr.flush()
+                return 7
             continue
 
         if method == "session/new":
@@ -135,15 +168,16 @@ def main() -> int:
                 continue
             session_counter += 1
             session_id = f"ses_{session_counter}"
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": msg_id,
-                    "result": {
-                        "sessionId": session_id,
-                    },
-                }
-            )
+            result: dict = {"sessionId": session_id}
+            if args.mode == "config-options":
+                result["configOptions"] = [
+                    {
+                        "id": "model",
+                        "category": "model",
+                        "name": "Model",
+                    }
+                ]
+            send({"jsonrpc": "2.0", "id": msg_id, "result": result})
             continue
 
         if method in ("session/set_model", "session/set_config_option"):
@@ -158,11 +192,23 @@ def main() -> int:
                         },
                     }
                 )
+            elif args.mode == "invalid-model":
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "error": {
+                            "code": -32002,
+                            "message": "Unknown model identifier",
+                        },
+                    }
+                )
             else:
                 append_record(
                     args.record_file,
                     {
                         "event": method,
+                        "configId": params.get("configId"),
                         "modelId": params.get("modelId") or params.get("value"),
                     },
                 )
@@ -219,6 +265,23 @@ def main() -> int:
                 send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "end_turn"}})
                 continue
 
+            if args.mode == "unexpected-cancel":
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "途中の前置きテキストだけ"},
+                            },
+                        },
+                    }
+                )
+                send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "cancelled"}})
+                continue
+
             if args.mode == "slow-cancel":
                 deadline = time.monotonic() + 15.0
                 while time.monotonic() < deadline:
@@ -244,7 +307,21 @@ def main() -> int:
                 send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "end_turn"}})
                 return 0
 
-            if args.mode == "permission-and-fs":
+            if args.mode in ("permission-and-fs", "permission-reject-always"):
+                if args.mode == "permission-and-fs":
+                    options = [
+                        {"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "reject_once", "kind": "reject_once", "name": "Reject Once"},
+                        {"optionId": "reject_always", "kind": "reject_always", "name": "Reject Always"},
+                    ]
+                    expected_option_id = "reject_once"
+                else:
+                    options = [
+                        {"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "reject_always", "kind": "reject_always", "name": "Reject Always"},
+                    ]
+                    expected_option_id = "reject_always"
+
                 send(
                     {
                         "jsonrpc": "2.0",
@@ -253,71 +330,73 @@ def main() -> int:
                         "params": {
                             "sessionId": session_id,
                             "toolCall": {"title": "Run shell command"},
-                            "options": [
-                                {"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
-                                {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"},
-                            ],
+                            "options": options,
                         },
                     }
                 )
                 perm_resp = wait_for_response(901)
-                outcome = ((perm_resp.get("result") or {}).get("outcome") or {}).get("outcome")
-                if outcome != "cancelled":
+                outcome = (perm_resp.get("result") or {}).get("outcome") or {}
+                # ACP 実エージェントと同様、outcome == "cancelled" を受けたらターン全体を中断する。
+                if outcome.get("outcome") == "cancelled":
+                    send({"jsonrpc": "2.0", "id": msg_id, "result": {"stopReason": "cancelled"}})
+                    continue
+                if outcome.get("outcome") != "selected" or outcome.get("optionId") != expected_option_id:
                     send(
                         {
                             "jsonrpc": "2.0",
                             "id": msg_id,
                             "error": {
                                 "code": -32010,
-                                "message": f"expected cancelled permission outcome, got {perm_resp}",
+                                "message": f"expected selected/{expected_option_id}, got {perm_resp}",
                             },
                         }
                     )
                     continue
 
-                send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 902,
-                        "method": "fs/read_text_file",
-                        "params": {"sessionId": session_id, "path": "/etc/hosts"},
-                    }
-                )
-                fs_resp = wait_for_response(902)
-                if (fs_resp.get("error") or {}).get("code") != -32601:
+                if args.mode == "permission-and-fs":
                     send(
                         {
                             "jsonrpc": "2.0",
-                            "id": msg_id,
-                            "error": {
-                                "code": -32011,
-                                "message": f"expected -32601 for fs/read_text_file, got {fs_resp}",
-                            },
+                            "id": 902,
+                            "method": "fs/read_text_file",
+                            "params": {"sessionId": session_id, "path": "/etc/hosts"},
                         }
                     )
-                    continue
+                    fs_resp = wait_for_response(902)
+                    if (fs_resp.get("error") or {}).get("code") != -32601:
+                        send(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": msg_id,
+                                "error": {
+                                    "code": -32011,
+                                    "message": f"expected -32601 for fs/read_text_file, got {fs_resp}",
+                                },
+                            }
+                        )
+                        continue
 
-                send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 903,
-                        "method": "terminal/create",
-                        "params": {"sessionId": session_id, "command": "echo hi"},
-                    }
-                )
-                term_resp = wait_for_response(903)
-                if (term_resp.get("error") or {}).get("code") != -32601:
                     send(
                         {
                             "jsonrpc": "2.0",
-                            "id": msg_id,
-                            "error": {
-                                "code": -32012,
-                                "message": f"expected -32601 for terminal/create, got {term_resp}",
-                            },
+                            "id": 903,
+                            "method": "terminal/create",
+                            "params": {"sessionId": session_id, "command": "echo hi"},
                         }
                     )
-                    continue
+                    term_resp = wait_for_response(903)
+                    if (term_resp.get("error") or {}).get("code") != -32601:
+                        send(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": msg_id,
+                                "error": {
+                                    "code": -32012,
+                                    "message": f"expected -32601 for terminal/create, got {term_resp}",
+                                },
+                            }
+                        )
+                        continue
 
             if args.mode == "record-prompts":
                 is_partial = "文字起こし部分" in prompt_text
@@ -339,6 +418,16 @@ def main() -> int:
                         "会議全体の概要として、長文の分割要約を統合しました。\n",
                         "1. 進捗と課題\n各部分で共有された内容を一貫して整理しています。",
                     ]
+            elif args.mode == "verbose-partial":
+                is_partial = "文字起こし部分" in prompt_text
+                is_consolidation = "部分要約" in prompt_text and "グループ" in prompt_text
+                stage = "partial" if is_partial else ("consolidation" if is_consolidation else "final")
+                append_record(args.record_file, {"stage": stage})
+                if stage in ("partial", "consolidation"):
+                    # 意図的に長大な部分要約を返し、consolidate が無限ループせず収束/終了することを検証する。
+                    chunks = ["要点" * 800]
+                else:
+                    chunks = ["収束確認の会議\n\n統合の上限保護により正常完了しました。"]
             else:
                 chunks = [
                     "リリース計画の定例\n\n",
@@ -346,7 +435,6 @@ def main() -> int:
                     "1. 検証スケジュール\n金曜日までに検証を完了する方針を確認しました。",
                 ]
 
-            # 思考チャンクやツール更新は本文に混入しないことを検証する
             send(
                 {
                     "jsonrpc": "2.0",

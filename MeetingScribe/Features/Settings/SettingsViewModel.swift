@@ -56,6 +56,9 @@ final class SettingsViewModel: ObservableObject {
     private let whisperModelStore: WhisperModelStoreProtocol
     private let summaryService: SummaryServiceProtocol
     private let acpSummaryService: ACPSummaryService
+    private var acpEditGeneration: UInt64 = 0
+    private var acpPersistenceTask: Task<Void, Never>?
+    private var acpConnectionTestTask: Task<Void, Never>?
 
     init(
         settings: SettingsServiceProtocol? = nil,
@@ -145,68 +148,111 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func setSummaryProvider(_ provider: SummaryProvider) async {
+        cancelACPConnectionTest()
         await settings.setSummaryProvider(provider)
         summaryProvider = provider
     }
 
-    func selectACPAgentPreset(_ preset: ACPAgentPreset) async {
+    func selectACPAgentPreset(_ preset: ACPAgentPreset) {
         acpAgentPreset = preset
-        await settings.setACPAgentPreset(preset)
         if preset != .custom {
             acpCommand = preset.defaultCommand
             acpArguments = preset.defaultArgumentsString
-            await settings.setACPCommand(acpCommand)
-            await settings.setACPArguments(acpArguments)
         }
+        acpEditGeneration &+= 1
+        cancelACPConnectionTest()
         clearACPConnectionTestStatus()
+        // .custom 選択時も含めて現在の command / arguments を明示保存し、UI と UserDefaults を一致させる。
+        enqueueACPPersistence()
     }
 
-    func setACPCommand(_ command: String) async {
+    func updateACPCommand(_ command: String) {
+        guard acpCommand != command else { return }
         acpCommand = command
-        await settings.setACPCommand(command)
-        await syncACPPresetFromCommandAndArguments()
+        syncACPPresetFromCommandAndArguments()
+        acpEditGeneration &+= 1
+        cancelACPConnectionTest()
         clearACPConnectionTestStatus()
+        enqueueACPPersistence()
     }
 
-    func setACPArguments(_ arguments: String) async {
+    func updateACPArguments(_ arguments: String) {
+        guard acpArguments != arguments else { return }
         acpArguments = arguments
-        await settings.setACPArguments(arguments)
-        await syncACPPresetFromCommandAndArguments()
+        syncACPPresetFromCommandAndArguments()
+        acpEditGeneration &+= 1
+        cancelACPConnectionTest()
         clearACPConnectionTestStatus()
+        enqueueACPPersistence()
     }
 
-    func setACPModelID(_ modelID: String) async {
+    func updateACPModelID(_ modelID: String) {
+        guard acpModelID != modelID else { return }
         acpModelID = modelID
-        await settings.setACPModelID(modelID)
+        acpEditGeneration &+= 1
+        cancelACPConnectionTest()
         clearACPConnectionTestStatus()
+        enqueueACPPersistence()
     }
 
-    func testACPConnection() async {
+    func testACPConnection() {
         guard !isTestingACPConnection else { return }
+        let generation = acpEditGeneration
+        let configuration = acpConfiguration
         isTestingACPConnection = true
         clearACPConnectionTestStatus()
-        defer { isTestingACPConnection = false }
 
-        do {
-            let result = try await acpSummaryService.testConnection(
-                configuration: acpConfiguration
-            )
-            acpConnectionTestSuccessMessage = result.displaySummary
-        } catch is CancellationError {
-            return
-        } catch {
-            acpConnectionTestErrorMessage = error.localizedDescription
+        acpConnectionTestTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.acpEditGeneration == generation {
+                    self.isTestingACPConnection = false
+                    self.acpConnectionTestTask = nil
+                }
+            }
+            do {
+                let result = try await self.acpSummaryService.testConnection(
+                    configuration: configuration
+                )
+                guard !Task.isCancelled, self.acpEditGeneration == generation else { return }
+                self.acpConnectionTestSuccessMessage = result.displaySummary
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.acpEditGeneration == generation else { return }
+                self.acpConnectionTestErrorMessage = error.localizedDescription
+            }
         }
     }
 
-    private func syncACPPresetFromCommandAndArguments() async {
+    func cancelACPConnectionTest() {
+        acpConnectionTestTask?.cancel()
+        acpConnectionTestTask = nil
+        isTestingACPConnection = false
+    }
+
+    private func enqueueACPPersistence() {
+        let preset = acpAgentPreset
+        let command = acpCommand
+        let arguments = acpArguments
+        let modelID = acpModelID
+        let previous = acpPersistenceTask
+        acpPersistenceTask = Task { [settings] in
+            await previous?.value
+            await settings.setACPAgentPreset(preset)
+            await settings.setACPCommand(command)
+            await settings.setACPArguments(arguments)
+            await settings.setACPModelID(modelID)
+        }
+    }
+
+    private func syncACPPresetFromCommandAndArguments() {
         let matched = ACPAgentPreset.matching(
             command: acpCommand,
             arguments: ACPSummaryConfiguration.parseArguments(acpArguments)
         )
         if acpAgentPreset != matched {
             acpAgentPreset = matched
-            await settings.setACPAgentPreset(matched)
         }
     }
 

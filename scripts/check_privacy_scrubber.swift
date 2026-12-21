@@ -42,9 +42,14 @@ struct CheckPrivacyScrubber {
             "acpCommand の値を伏せる"
         )
         expect(
-            "ACP 起動 acpCommand=custom-agent acpArgs=--token secret123 stage=final",
-            "ACP 起動 acpCommand=<redacted> acpArgs=<redacted> stage=final",
-            "acpArgs の値を伏せる"
+            "ACP 起動 acpCommand=custom-agent acpArgs=--header Auth=secret --env TOKEN=abc stage=final",
+            "ACP 起動 acpCommand=<redacted> acpArgs=<redacted>",
+            "acpArgs 内の埋め込み KEY=VALUE ごと伏せる"
+        )
+        expectHidden(
+            "ACP 起動 acpArgs=--header Auth=secret123 --api-key=topsecret",
+            ["Auth", "secret123", "topsecret"],
+            "acpArgs 内の秘密値を残さない"
         )
 
         // パス

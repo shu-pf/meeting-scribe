@@ -15,6 +15,11 @@ nonisolated enum PrivacyScrubber {
     /// 値に会議名や外部コマンドが入るログのキー。機微情報を出すキーを足したらここにも加える
     static let sensitiveKeys = ["baseName", "title", "meetingTitle", "fileName", "acpCommand", "acpArgs"]
 
+    /// 引数内に `KEY=VALUE`（例: `--header Auth=secret`）を含み得るため、`acpArgs=` は行末まで伏せる
+    private static let acpArgsPattern = try! NSRegularExpression(
+        pattern: #"\bacpArgs=[^\n]*"#
+    )
+
     /// 次の `key=value` の直前、区切り文字、行末で値が終わる
     private static let valueEnd = #"(?=\s+[A-Za-z_][A-Za-z0-9_.]*=|$|\n)"#
 
@@ -34,7 +39,8 @@ nonisolated enum PrivacyScrubber {
     ]
 
     static func scrub(_ text: String) -> String {
-        var result = replace(sensitiveValuePattern, in: text, with: "$1=\(redacted)")
+        var result = replace(acpArgsPattern, in: text, with: "acpArgs=\(redacted)")
+        result = replace(sensitiveValuePattern, in: result, with: "$1=\(redacted)")
         result = replace(pathPattern, in: result, with: redactedPath)
         for (pattern, template) in quotedNamePatterns {
             result = replace(pattern, in: result, with: template)
