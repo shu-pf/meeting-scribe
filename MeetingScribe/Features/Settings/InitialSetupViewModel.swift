@@ -2,43 +2,13 @@
 //  InitialSetupViewModel.swift
 //  MeetingScribe
 //
+//
 
 import AVFoundation
 import AppKit
 import CoreGraphics
 import Foundation
 import Observation
-
-enum InitialSetupStep: Int, CaseIterable, Sendable {
-    case welcome
-    case outputDirectory
-    case permissions
-    case transcriptionModel
-    case summaryModel
-    case complete
-
-    var title: String {
-        switch self {
-        case .welcome: "ようこそ"
-        case .outputDirectory: "保存先"
-        case .permissions: "権限"
-        case .transcriptionModel: "文字起こし"
-        case .summaryModel: "要約"
-        case .complete: "完了"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .welcome: "hand.wave"
-        case .outputDirectory: "folder"
-        case .permissions: "lock.shield"
-        case .transcriptionModel: "waveform"
-        case .summaryModel: "text.document"
-        case .complete: "checkmark.circle"
-        }
-    }
-}
 
 enum InitialSetupSummaryChoice: String, CaseIterable, Identifiable, Sendable {
     case ollama
@@ -77,28 +47,37 @@ struct InitialSetupRecommendation: Sendable {
     }
 }
 
+extension SettingsServiceProtocol {
+    func apply(_ effect: InitialSetupEffect) async {
+        switch effect {
+        case .saveStep(let step):
+            await setInitialSetupStepRawValue(step.rawValue)
+        case .selectWhisperModel(let id):
+            await setSelectedWhisperModelID(id)
+        case .selectSummaryModel(let id):
+            await setSelectedSummaryModelID(id)
+        case .setSkipsSummary(let value):
+            await setSkipsSummary(value)
+        }
+    }
+}
+
+/// 初回セットアップの画面。手順と設定への書き込みの判断は InitialSetupFlow に任せ、
+/// ここでは権限・ファイル・Ollama・ACP を読み取り、ダウンロードを始め、書き込みを順に反映する。
 @MainActor
 @Observable
 final class InitialSetupViewModel {
-    var currentStep: InitialSetupStep = .welcome
+    private(set) var flow: InitialSetupFlow
     var outputDirectoryPath = ""
-    var hasScreenCapturePermission = false
     var hasMicrophonePermission = false
     var isRequestingPermissions = false
-
-    var isWhisperModelInstalled = false
-    var isDownloadingWhisperModel = false
-    var whisperDownloadProgress = 0.0
-    var whisperErrorMessage: String?
+    private(set) var isCompleting = false
 
     var isOllamaAvailable = false
     var isOllamaInstalled = false
-    var isSummaryModelInstalled = false
     var isCheckingOllama = false
-    var isDownloadingSummaryModel = false
-    var summaryDownloadProgress: Double?
-    var summaryDownloadStatus = ""
-    var summaryErrorMessage: String?
+    private var ollamaErrorMessage: String?
+
     var summaryChoice: InitialSetupSummaryChoice = .ollama
     var acpAgentPreset: ACPAgentPreset = .claudeCode
     var acpCommand: String = ACPAgentPreset.claudeCode.defaultCommand
@@ -107,8 +86,6 @@ final class InitialSetupViewModel {
     var isTestingACPConnection = false
     var acpConnectionTestSuccessMessage: String?
     var acpConnectionTestErrorMessage: String?
-    var requiresOllamaUpdate = false
-    var skipsSummary = false
 
     var acpConfiguration: ACPSummaryConfiguration {
         ACPSummaryConfiguration(
@@ -137,111 +114,129 @@ final class InitialSetupViewModel {
 
     private let settings: SettingsServiceProtocol
     private let whisperStore: WhisperModelStoreProtocol
-    private let whisperDownloader: WhisperModelDownloader
     private let summaryService: SummaryServiceProtocol
     private let acpSummaryService: ACPSummaryService
+    private let downloads: InitialSetupDownloads
+    /// 設定への書き込みを、判断した順に 1 つずつ反映する
+    @ObservationIgnored private var pendingWrites: Task<Void, Never>?
     @ObservationIgnored private var acpEditGeneration: UInt64 = 0
     @ObservationIgnored private var acpConnectionTestToken: UInt64 = 0
-    @ObservationIgnored private var acpPersistenceTask: Task<Void, Never>?
     @ObservationIgnored private var acpConnectionTestTask: Task<Void, Never>?
 
-    init() {
-        self.settings = SettingsService()
-        self.whisperStore = WhisperModelStore.shared
-        self.whisperDownloader = WhisperModelDownloader()
-        self.summaryService = SummaryService()
-        self.acpSummaryService = ACPSummaryService()
-        self.recommendation = .currentMac
+    convenience init() {
+        self.init(
+            settings: SettingsService(),
+            whisperStore: WhisperModelStore.shared,
+            summaryService: SummaryService(),
+            acpSummaryService: ACPSummaryService(),
+            downloads: .shared,
+            recommendation: .currentMac
+        )
     }
 
     init(
         settings: SettingsServiceProtocol,
         whisperStore: WhisperModelStoreProtocol,
-        whisperDownloader: WhisperModelDownloader,
         summaryService: SummaryServiceProtocol,
         acpSummaryService: ACPSummaryService = ACPSummaryService(),
+        downloads: InitialSetupDownloads,
         recommendation: InitialSetupRecommendation
     ) {
         self.settings = settings
         self.whisperStore = whisperStore
-        self.whisperDownloader = whisperDownloader
         self.summaryService = summaryService
         self.acpSummaryService = acpSummaryService
+        self.downloads = downloads
         self.recommendation = recommendation
+        self.flow = InitialSetupFlow(
+            whisperModelID: InitialSetupRecommendation.whisperModelID,
+            summaryModelID: recommendation.summaryModelID
+        )
     }
 
+    var currentStep: InitialSetupStep { flow.step }
+    var hasScreenCapturePermission: Bool { flow.hasScreenCapturePermission }
+    var isWhisperModelInstalled: Bool { flow.isWhisperModelInstalled }
+    var isSummaryModelInstalled: Bool { flow.isSummaryModelInstalled }
+    var skipsSummary: Bool { summaryChoice == .skip || flow.skipsSummary }
+
+    var isDownloadingWhisperModel: Bool { downloads.gate.isDownloadingWhisper }
+    var whisperDownloadProgress: Double { downloads.whisperProgress }
+    var whisperErrorMessage: String? { downloads.whisperErrorMessage }
+
+    var isDownloadingSummaryModel: Bool { downloads.gate.isDownloadingSummary }
+    var summaryDownloadProgress: Double? { downloads.summaryProgress }
+    var summaryDownloadStatus: String { downloads.summaryStatus }
+    var summaryErrorMessage: String? {
+        downloads.summaryErrorMessage ?? ollamaErrorMessage
+    }
+    var requiresOllamaUpdate: Bool { downloads.requiresOllamaUpdate }
+
     var canMoveForward: Bool {
-        switch currentStep {
-        case .welcome:
-            true
-        case .outputDirectory:
-            !outputDirectoryPath.isEmpty
-        case .permissions:
-            hasScreenCapturePermission
-        case .transcriptionModel:
-            isWhisperModelInstalled
-        case .summaryModel:
+        if currentStep == .summaryModel {
             switch summaryChoice {
             case .ollama:
-                isSummaryModelInstalled
+                return isSummaryModelInstalled
             case .acp:
-                acpConfiguration.isValid && !isTestingACPConnection
+                return acpConfiguration.isValid && !isTestingACPConnection
             case .skip:
-                true
+                return true
             }
-        case .complete:
-            false
         }
+        return flow.canMoveForward
     }
 
     var canMoveBack: Bool {
         currentStep != .welcome
-            && !isDownloadingWhisperModel
-            && !isDownloadingSummaryModel
+            && !downloads.gate.isDownloading
             && !isTestingACPConnection
             && !isRequestingPermissions
+            && !isCompleting
     }
 
     func load() async {
-        let savedStepRawValue = await settings.initialSetupStepRawValue
-        currentStep = InitialSetupStep(rawValue: savedStepRawValue) ?? .welcome
+        flow.restore(savedStepRawValue: await settings.initialSetupStepRawValue)
         outputDirectoryPath = await settings.outputDirectoryURL?.path ?? ""
-        skipsSummary = await settings.skipsSummary
+        flow.observeOutputDirectory(!outputDirectoryPath.isEmpty)
+        let savedSkipsSummary = await settings.skipsSummary
         let savedProvider = await settings.summaryProvider
         acpAgentPreset = await settings.acpAgentPreset
         acpCommand = await settings.acpCommand
         acpArguments = await settings.acpArguments
         acpModelID = await settings.acpModelID
-        if skipsSummary {
+        if savedSkipsSummary {
             summaryChoice = .skip
         } else if savedProvider == .acp {
             summaryChoice = .acp
         } else {
             summaryChoice = .ollama
         }
+        syncFlowSummaryState()
         refreshPermissionStatuses()
-        isWhisperModelInstalled = await whisperStore.localFileURL(
-            forModelID: InitialSetupRecommendation.whisperModelID
-        ) != nil
+        await refreshWhisperModelStatus()
         await refreshOllamaStatus()
+        followRunningDownloads()
     }
 
-    func moveForward() async {
-        guard canMoveForward,
-              let next = InitialSetupStep(rawValue: currentStep.rawValue + 1) else {
-            return
-        }
+    func moveForward() {
+        guard canMoveForward else { return }
         if currentStep == .summaryModel {
-            await persistSummarySelection()
+            syncFlowSummaryState()
+            enqueueSummarySelectionPersistence()
         }
-        await settings.setInitialSetupStepRawValue(next.rawValue)
-        currentStep = next
+        write(flow.moveForward())
     }
 
-    func selectSummaryChoice(_ choice: InitialSetupSummaryChoice) async {
+    func moveBack() {
+        guard canMoveBack else { return }
+        write(flow.moveBack())
+    }
+
+    func selectSummaryChoice(_ choice: InitialSetupSummaryChoice) {
         cancelACPConnectionTest()
         summaryChoice = choice
-        await persistSummarySelection()
+        syncFlowSummaryState()
+        enqueueSummarySelectionPersistence()
     }
 
     func selectACPAgentPreset(_ preset: ACPAgentPreset) {
@@ -254,6 +249,7 @@ final class InitialSetupViewModel {
         cancelACPConnectionTest()
         acpConnectionTestSuccessMessage = nil
         acpConnectionTestErrorMessage = nil
+        syncFlowSummaryState()
         // .custom 選択時も含めて現在の command / arguments を明示保存し、UI と UserDefaults を一致させる。
         enqueueACPPersistence()
     }
@@ -266,6 +262,7 @@ final class InitialSetupViewModel {
         cancelACPConnectionTest()
         acpConnectionTestSuccessMessage = nil
         acpConnectionTestErrorMessage = nil
+        syncFlowSummaryState()
         enqueueACPPersistence()
     }
 
@@ -277,6 +274,7 @@ final class InitialSetupViewModel {
         cancelACPConnectionTest()
         acpConnectionTestSuccessMessage = nil
         acpConnectionTestErrorMessage = nil
+        syncFlowSummaryState()
         enqueueACPPersistence()
     }
 
@@ -334,71 +332,58 @@ final class InitialSetupViewModel {
         isTestingACPConnection = false
     }
 
-    private func enqueueACPPersistence() {
-        let preset = acpAgentPreset
-        let command = acpCommand
-        let arguments = acpArguments
-        let modelID = acpModelID
-        let previous = acpPersistenceTask
-        acpPersistenceTask = Task { [settings] in
-            await previous?.value
-            await settings.setACPAgentPreset(preset)
-            await settings.setACPCommand(command)
-            await settings.setACPArguments(arguments)
-            await settings.setACPModelID(modelID)
-        }
-    }
-
-    private func persistSummarySelection() async {
-        await acpPersistenceTask?.value
-        switch summaryChoice {
-        case .ollama:
-            skipsSummary = false
-            await settings.setSkipsSummary(false)
-            await settings.setSummaryProvider(.ollama)
-        case .acp:
-            skipsSummary = false
-            await settings.setSkipsSummary(false)
-            await settings.setSummaryProvider(.acp)
-            await settings.setACPAgentPreset(acpAgentPreset)
-            await settings.setACPCommand(acpCommand)
-            await settings.setACPArguments(acpArguments)
-            await settings.setACPModelID(acpModelID)
-        case .skip:
-            skipsSummary = true
-            await settings.setSkipsSummary(true)
-        }
-    }
-
-    private func syncACPPresetFromCommandAndArguments() {
-        let matched = ACPAgentPreset.matching(
-            command: acpCommand,
-            arguments: ACPSummaryConfiguration.parseArguments(acpArguments)
-        )
-        if acpAgentPreset != matched {
-            acpAgentPreset = matched
-        }
-    }
-
     /// 要約モデルを用意せずに、文字起こしだけで使い始める
-    func skipSummaryModel() async {
+    func skipSummaryModel() {
+        guard !isDownloadingSummaryModel else { return }
+        cancelACPConnectionTest()
         summaryChoice = .skip
-        await persistSummarySelection()
-        await moveForward()
+        syncFlowSummaryState()
+        write(flow.skipSummary())
     }
 
-    func moveBack() async {
-        guard canMoveBack,
-              let previous = InitialSetupStep(rawValue: currentStep.rawValue - 1) else {
-            return
+    /// 完了の操作。設定と環境を読み直し、そろっていれば true。
+    /// 欠けていれば完了せず、欠けている最初の手順へ戻す。
+    func complete() async -> Bool {
+        guard currentStep == .complete, !isCompleting else { return false }
+        isCompleting = true
+        defer { isCompleting = false }
+
+        await pendingWrites?.value
+        refreshPermissionStatuses()
+        let outputDirectory = await settings.outputDirectoryURL
+        let savedSkipsSummary = await settings.skipsSummary
+        let savedProvider = await settings.summaryProvider
+        let acpConfig = await settings.acpSummaryConfiguration
+        let isACPConfigured = (savedProvider == .acp) && acpConfig.isValid
+        let installedSummaryModelIDs: [String]?
+        if savedSkipsSummary || isACPConfigured {
+            installedSummaryModelIDs = nil
+        } else {
+            installedSummaryModelIDs = try? await summaryService.fetchAvailableModelIDs()
         }
-        await settings.setInitialSetupStepRawValue(previous.rawValue)
-        currentStep = previous
+        let snapshot = InitialSetupSnapshot(
+            hasOutputDirectory: outputDirectory.map(Self.isExistingDirectory) ?? false,
+            hasScreenCapturePermission: CGPreflightScreenCaptureAccess(),
+            isWhisperModelInstalled: await whisperStore.localFileURL(
+                forModelID: InitialSetupRecommendation.whisperModelID
+            ) != nil,
+            installedSummaryModelIDs: installedSummaryModelIDs.map(Set.init),
+            skipsSummary: savedSkipsSummary,
+            isACPSummaryConfigured: isACPConfigured
+        )
+        outputDirectoryPath = snapshot.hasOutputDirectory ? outputDirectory?.path ?? "" : ""
+        if !(savedSkipsSummary || isACPConfigured) {
+            isOllamaAvailable = installedSummaryModelIDs != nil
+        }
+        write(flow.complete(snapshot))
+        await pendingWrites?.value
+        return flow.isFinished
     }
 
     func setOutputDirectory(_ url: URL) async {
         await settings.setOutputDirectory(url)
         outputDirectoryPath = url.path
+        flow.observeOutputDirectory(true)
     }
 
     func requestScreenCapturePermission() async {
@@ -422,59 +407,29 @@ final class InitialSetupViewModel {
     }
 
     func refreshPermissionStatuses() {
-        hasScreenCapturePermission = CGPreflightScreenCaptureAccess()
+        flow.observeScreenCapturePermission(CGPreflightScreenCaptureAccess())
         hasMicrophonePermission =
             AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
 
     func downloadWhisperModel() async {
-        guard !isDownloadingWhisperModel else { return }
-        isDownloadingWhisperModel = true
-        whisperDownloadProgress = 0
-        whisperErrorMessage = nil
-        defer { isDownloadingWhisperModel = false }
-
-        let (progressStream, progressContinuation) = AsyncStream.makeStream(
-            of: Double.self
+        downloads.startWhisperDownload(
+            modelID: InitialSetupRecommendation.whisperModelID,
+            store: whisperStore,
+            settings: settings
         )
-        let progressTask = Task { [weak self] in
-            for await progress in progressStream {
-                self?.whisperDownloadProgress = progress
-            }
-        }
-        defer {
-            progressContinuation.finish()
-            progressTask.cancel()
-        }
-
-        do {
-            try await whisperDownloader.download(
-                modelID: InitialSetupRecommendation.whisperModelID,
-                store: whisperStore,
-                progressHandler: { progress in
-                    progressContinuation.yield(progress)
-                }
-            )
-            await settings.setSelectedWhisperModelID(
-                InitialSetupRecommendation.whisperModelID
-            )
-            isWhisperModelInstalled = true
-            whisperDownloadProgress = 1
-        } catch is CancellationError {
-            return
-        } catch {
-            whisperErrorMessage = error.localizedDescription
-        }
+        await downloads.waitForWhisperDownload()
+        await refreshWhisperModelStatus()
     }
 
     func cancelWhisperDownload() {
-        whisperDownloader.cancel()
+        downloads.cancelWhisperDownload()
     }
 
     func refreshOllamaStatus() async {
         guard !isCheckingOllama else { return }
         isCheckingOllama = true
-        summaryErrorMessage = nil
+        ollamaErrorMessage = nil
         defer { isCheckingOllama = false }
 
         isOllamaInstalled =
@@ -484,18 +439,23 @@ final class InitialSetupViewModel {
         do {
             let modelIDs = try await summaryService.fetchAvailableModelIDs()
             isOllamaAvailable = true
-            isSummaryModelInstalled = modelIDs.contains(
-                recommendation.summaryModelID
-            )
-            if isSummaryModelInstalled {
-                await settings.setSelectedSummaryModelID(
-                    recommendation.summaryModelID
-                )
+            let effects = flow.observeSummaryModels(Set(modelIDs))
+            // ユーザーが明示的に「要約なし」または「ACP」を選んでいる最中は、
+            // Ollama の背景チェックで skipsSummary を勝手に上書きしない。
+            if summaryChoice == .ollama {
+                write(effects)
+            } else {
+                write(effects.filter {
+                    if case .setSkipsSummary = $0 { return false }
+                    return true
+                })
+                syncFlowSummaryState()
             }
         } catch {
             isOllamaAvailable = false
-            isSummaryModelInstalled = false
-            summaryErrorMessage =
+            write(flow.observeSummaryModels(nil))
+            syncFlowSummaryState()
+            ollamaErrorMessage =
                 "Ollamaに接続できません。Ollamaをインストールして起動してから、もう一度確認してください。"
         }
     }
@@ -505,7 +465,7 @@ final class InitialSetupViewModel {
             withBundleIdentifier: "com.electron.ollama"
         ) else {
             isOllamaInstalled = false
-            summaryErrorMessage =
+            ollamaErrorMessage =
                 "Ollamaがまだインストールされていません。公式サイトからインストールしてください。"
             return
         }
@@ -520,60 +480,255 @@ final class InitialSetupViewModel {
             try? await Task.sleep(for: .seconds(2))
             await refreshOllamaStatus()
         } catch {
-            summaryErrorMessage =
+            ollamaErrorMessage =
                 "Ollamaを起動できませんでした: \(error.localizedDescription)"
         }
     }
 
     func downloadSummaryModel() async {
-        guard isOllamaAvailable, !isDownloadingSummaryModel else { return }
-        isDownloadingSummaryModel = true
-        summaryDownloadProgress = nil
-        summaryDownloadStatus = "ダウンロードを開始しています…"
-        summaryErrorMessage = nil
-        requiresOllamaUpdate = false
-        defer { isDownloadingSummaryModel = false }
-
-        let (progressStream, progressContinuation) = AsyncStream.makeStream(
-            of: OllamaModelPullProgress.self
+        guard isOllamaAvailable else { return }
+        summaryChoice = .ollama
+        enqueueSummarySelectionPersistence()
+        downloads.startSummaryPull(
+            modelID: recommendation.summaryModelID,
+            summaryService: summaryService,
+            settings: settings
         )
-        let progressTask = Task { [weak self] in
-            for await progress in progressStream {
-                self?.summaryDownloadStatus = progress.status
-                self?.summaryDownloadProgress = progress.fractionCompleted
+        await downloads.waitForSummaryPull()
+        await refreshOllamaStatus()
+    }
+
+    private func syncFlowSummaryState() {
+        flow.observeSkipsSummary(summaryChoice == .skip)
+        flow.observeACPSummaryConfigured(summaryChoice == .acp && acpConfiguration.isValid)
+    }
+
+    private func syncACPPresetFromCommandAndArguments() {
+        let matched = ACPAgentPreset.matching(
+            command: acpCommand,
+            arguments: ACPSummaryConfiguration.parseArguments(acpArguments)
+        )
+        if acpAgentPreset != matched {
+            acpAgentPreset = matched
+        }
+    }
+
+    private func enqueueACPPersistence() {
+        let preset = acpAgentPreset
+        let command = acpCommand
+        let arguments = acpArguments
+        let modelID = acpModelID
+        enqueueWrite { settings in
+            await settings.setACPAgentPreset(preset)
+            await settings.setACPCommand(command)
+            await settings.setACPArguments(arguments)
+            await settings.setACPModelID(modelID)
+        }
+    }
+
+    private func enqueueSummarySelectionPersistence() {
+        let choice = summaryChoice
+        let preset = acpAgentPreset
+        let command = acpCommand
+        let arguments = acpArguments
+        let modelID = acpModelID
+        enqueueWrite { settings in
+            switch choice {
+            case .ollama:
+                await settings.setSkipsSummary(false)
+                await settings.setSummaryProvider(.ollama)
+            case .acp:
+                await settings.setSkipsSummary(false)
+                await settings.setSummaryProvider(.acp)
+                await settings.setACPAgentPreset(preset)
+                await settings.setACPCommand(command)
+                await settings.setACPArguments(arguments)
+                await settings.setACPModelID(modelID)
+            case .skip:
+                await settings.setSkipsSummary(true)
             }
         }
+    }
+
+    private func refreshWhisperModelStatus() async {
+        let installed = await whisperStore.localFileURL(
+            forModelID: InitialSetupRecommendation.whisperModelID
+        ) != nil
+        write(flow.observeWhisperModel(installed: installed))
+    }
+
+    /// 画面を閉じて開き直したとき、裏で続いているダウンロードの終わりを画面に反映する
+    private func followRunningDownloads() {
+        if downloads.gate.isDownloadingWhisper {
+            Task { [weak self] in
+                await self?.downloads.waitForWhisperDownload()
+                await self?.refreshWhisperModelStatus()
+            }
+        }
+        if downloads.gate.isDownloadingSummary {
+            Task { [weak self] in
+                await self?.downloads.waitForSummaryPull()
+                await self?.refreshOllamaStatus()
+            }
+        }
+    }
+
+    private func write(_ effects: [InitialSetupEffect]) {
+        guard !effects.isEmpty else { return }
+        enqueueWrite { settings in
+            for effect in effects {
+                await settings.apply(effect)
+            }
+        }
+    }
+
+    private func enqueueWrite(
+        _ operation: @escaping @Sendable (SettingsServiceProtocol) async -> Void
+    ) {
+        let previous = pendingWrites
+        let settings = settings
+        pendingWrites = Task {
+            await previous?.value
+            await operation(settings)
+        }
+    }
+
+    private static func isExistingDirectory(_ url: URL) -> Bool {
+        let isAccessing = url.startAccessingSecurityScopedResource()
         defer {
+            if isAccessing { url.stopAccessingSecurityScopedResource() }
+        }
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+    }
+}
+
+/// オンボーディングのモデルのダウンロード。画面 (ViewModel) を閉じても続くので、
+/// アプリで 1 つだけ持ち、開き直した画面が同じダウンロードの進み具合を表示する。
+@MainActor
+@Observable
+final class InitialSetupDownloads {
+    static let shared = InitialSetupDownloads()
+
+    private(set) var gate = InitialSetupDownloadGate()
+    private(set) var whisperProgress = 0.0
+    private(set) var whisperErrorMessage: String?
+    private(set) var summaryProgress: Double?
+    private(set) var summaryStatus = ""
+    private(set) var summaryErrorMessage: String?
+    private(set) var requiresOllamaUpdate = false
+
+    private let whisperDownloader = WhisperModelDownloader()
+    private var whisperTask: Task<Void, Never>?
+    private var summaryTask: Task<Void, Never>?
+
+    func startWhisperDownload(
+        modelID: String,
+        store: WhisperModelStoreProtocol,
+        settings: SettingsServiceProtocol
+    ) {
+        guard gate.begin(.whisper) else { return }
+        whisperProgress = 0
+        whisperErrorMessage = nil
+        whisperTask = Task { [weak self] in
+            guard let self else { return }
+            let (progressStream, progressContinuation) = AsyncStream.makeStream(
+                of: Double.self
+            )
+            let progressTask = Task { [weak self] in
+                for await progress in progressStream {
+                    self?.whisperProgress = progress
+                }
+            }
+            do {
+                try await whisperDownloader.download(
+                    modelID: modelID,
+                    store: store,
+                    progressHandler: { progress in
+                        progressContinuation.yield(progress)
+                    }
+                )
+                for effect in InitialSetupFlow.whisperModelDownloaded(modelID) {
+                    await settings.apply(effect)
+                }
+                whisperProgress = 1
+            } catch let error where Self.isCancellation(error) {
+                // キャンセルはエラーとして表示しない
+            } catch {
+                whisperErrorMessage = error.localizedDescription
+            }
             progressContinuation.finish()
             progressTask.cancel()
+            gate.end(.whisper)
+            whisperTask = nil
         }
+    }
 
-        do {
-            try await summaryService.pullModel(
-                modelID: recommendation.summaryModelID,
-                progressHandler: { progress in
-                    progressContinuation.yield(progress)
+    func waitForWhisperDownload() async {
+        await whisperTask?.value
+    }
+
+    func cancelWhisperDownload() {
+        whisperDownloader.cancel()
+    }
+
+    func startSummaryPull(
+        modelID: String,
+        summaryService: SummaryServiceProtocol,
+        settings: SettingsServiceProtocol
+    ) {
+        guard gate.begin(.summary) else { return }
+        summaryProgress = nil
+        summaryStatus = "ダウンロードを開始しています…"
+        summaryErrorMessage = nil
+        requiresOllamaUpdate = false
+        summaryTask = Task { [weak self] in
+            guard let self else { return }
+            let (progressStream, progressContinuation) = AsyncStream.makeStream(
+                of: OllamaModelPullProgress.self
+            )
+            let progressTask = Task { [weak self] in
+                for await progress in progressStream {
+                    self?.summaryStatus = progress.status
+                    self?.summaryProgress = progress.fractionCompleted
                 }
-            )
-            await settings.setSelectedSummaryModelID(
-                recommendation.summaryModelID
-            )
-            await settings.setSummaryProvider(.ollama)
-            isSummaryModelInstalled = true
-            await settings.setSkipsSummary(false)
-            skipsSummary = false
-            summaryChoice = .ollama
-            summaryDownloadProgress = 1
-            summaryDownloadStatus = "ダウンロードが完了しました"
-        } catch is CancellationError {
-            return
-        } catch SummaryError.ollamaUpdateRequired {
-            requiresOllamaUpdate = true
-            summaryErrorMessage = SummaryError
-                .ollamaUpdateRequired
-                .localizedDescription
-        } catch {
-            summaryErrorMessage = error.localizedDescription
+            }
+            do {
+                try await summaryService.pullModel(
+                    modelID: modelID,
+                    progressHandler: { progress in
+                        progressContinuation.yield(progress)
+                    }
+                )
+                for effect in InitialSetupFlow.summaryModelPulled(modelID) {
+                    await settings.apply(effect)
+                }
+                await settings.setSummaryProvider(.ollama)
+                summaryProgress = 1
+                summaryStatus = "ダウンロードが完了しました"
+            } catch let error where Self.isCancellation(error) {
+                // キャンセルはエラーとして表示しない
+            } catch SummaryError.ollamaUpdateRequired {
+                requiresOllamaUpdate = true
+                summaryErrorMessage = SummaryError
+                    .ollamaUpdateRequired
+                    .localizedDescription
+            } catch {
+                summaryErrorMessage = error.localizedDescription
+            }
+            progressContinuation.finish()
+            progressTask.cancel()
+            gate.end(.summary)
+            summaryTask = nil
         }
+    }
+
+    func waitForSummaryPull() async {
+        await summaryTask?.value
+    }
+
+    private static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 }

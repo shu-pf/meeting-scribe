@@ -1,0 +1,3 @@
+scripts:
+  setup: ./scripts/orca_setup.sh
+  archive: ./scripts/orca_archive.sh

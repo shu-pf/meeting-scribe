@@ -32,11 +32,14 @@ final class WhisperModelStore: WhisperModelStoreProtocol {
         "large-v3-turbo",
     ]
 
+    static func defaultModelsDirectoryURL(
+        fileManager: FileManager = .default
+    ) throws -> URL {
+        try AppDataPaths.whisperModelsDirectory(fileManager: fileManager)
+    }
+
     private let fileManager = FileManager.default
-    private let baseURL: URL? = {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("MeetingScribe/WhisperModels", isDirectory: true)
-    }()
+    private let baseURL: URL? = try? WhisperModelStore.defaultModelsDirectoryURL()
 
     private static let urlBase = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml"
 
