@@ -8,7 +8,7 @@ import os
 
 /// OSLog とローカルファイルの両方へ書き込む診断ロガー。
 /// 会議内容は記録せず、処理状態・エラー・ファイルパスなど調査に必要なメタデータだけを扱う。
-struct DiagnosticLogger: Sendable {
+nonisolated struct DiagnosticLogger: Sendable {
     enum Level: String, Sendable {
         case debug = "DEBUG"
         case info = "INFO"
@@ -83,7 +83,7 @@ nonisolated final class DiagnosticLogForwarder: @unchecked Sendable {
 }
 
 /// 診断ログファイルの保存・ローテーションを直列化する。
-final class DiagnosticLogStore: @unchecked Sendable {
+nonisolated final class DiagnosticLogStore: @unchecked Sendable {
     static let shared = DiagnosticLogStore()
 
     static var logDirectoryURL: URL {

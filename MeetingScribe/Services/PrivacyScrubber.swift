@@ -12,8 +12,8 @@ nonisolated enum PrivacyScrubber {
     static let redacted = "<redacted>"
     static let redactedUser = "<user>"
 
-    /// 値に会議名が入るログのキー。会議名を出すキーを足したらここにも加える
-    static let sensitiveKeys = ["baseName", "title", "meetingTitle", "fileName"]
+    /// 値に会議名や外部コマンドが入るログのキー。機微情報を出すキーを足したらここにも加える
+    static let sensitiveKeys = ["baseName", "title", "meetingTitle", "fileName", "acpCommand", "acpArgs"]
 
     /// 次の `key=value` の直前、区切り文字、行末で値が終わる
     private static let valueEnd = #"(?=\s+[A-Za-z_][A-Za-z0-9_.]*=|$|\n)"#

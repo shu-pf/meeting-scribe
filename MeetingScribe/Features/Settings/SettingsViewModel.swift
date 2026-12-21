@@ -13,6 +13,14 @@ final class SettingsViewModel: ObservableObject {
     @Published var outputDirectoryPath: String = ""
     @Published var selectedWhisperModelID: String = ""
     @Published var selectedSummaryModelID: String = ""
+    @Published var summaryProvider: SummaryProvider = .ollama
+    @Published var acpAgentPreset: ACPAgentPreset = .claudeCode
+    @Published var acpCommand: String = ACPAgentPreset.claudeCode.defaultCommand
+    @Published var acpArguments: String = ACPAgentPreset.claudeCode.defaultArgumentsString
+    @Published var acpModelID: String = ""
+    @Published var isTestingACPConnection: Bool = false
+    @Published var acpConnectionTestSuccessMessage: String?
+    @Published var acpConnectionTestErrorMessage: String?
     @Published var skipsSummary: Bool = false
     @Published var microphoneRecordingPreference: MicrophoneRecordingPreference =
         .askEveryTime
@@ -36,18 +44,29 @@ final class SettingsViewModel: ObservableObject {
         ElevenLabsScribe.isCloudModel(selectedWhisperModelID)
     }
 
+    var acpConfiguration: ACPSummaryConfiguration {
+        ACPSummaryConfiguration(
+            command: acpCommand,
+            arguments: ACPSummaryConfiguration.parseArguments(acpArguments),
+            modelID: acpModelID
+        )
+    }
+
     private let settings: SettingsServiceProtocol
     private let whisperModelStore: WhisperModelStoreProtocol
     private let summaryService: SummaryServiceProtocol
+    private let acpSummaryService: ACPSummaryService
 
     init(
         settings: SettingsServiceProtocol? = nil,
         whisperModelStore: WhisperModelStoreProtocol,
-        summaryService: SummaryServiceProtocol? = nil
+        summaryService: SummaryServiceProtocol? = nil,
+        acpSummaryService: ACPSummaryService = ACPSummaryService()
     ) {
         self.settings = settings ?? SettingsService()
         self.whisperModelStore = whisperModelStore
         self.summaryService = summaryService ?? SummaryService()
+        self.acpSummaryService = acpSummaryService
     }
 
     func load() async {
@@ -58,6 +77,11 @@ final class SettingsViewModel: ObservableObject {
         }
         selectedWhisperModelID = await settings.selectedWhisperModelID ?? ""
         selectedSummaryModelID = await settings.selectedSummaryModelID ?? ""
+        summaryProvider = await settings.summaryProvider
+        acpAgentPreset = await settings.acpAgentPreset
+        acpCommand = await settings.acpCommand
+        acpArguments = await settings.acpArguments
+        acpModelID = await settings.acpModelID
         skipsSummary = await settings.skipsSummary
         microphoneRecordingPreference =
             await settings.microphoneRecordingPreference
@@ -118,6 +142,77 @@ final class SettingsViewModel: ObservableObject {
     func setSelectedSummaryModelID(_ id: String) async {
         await settings.setSelectedSummaryModelID(id.isEmpty ? nil : id)
         selectedSummaryModelID = id
+    }
+
+    func setSummaryProvider(_ provider: SummaryProvider) async {
+        await settings.setSummaryProvider(provider)
+        summaryProvider = provider
+    }
+
+    func selectACPAgentPreset(_ preset: ACPAgentPreset) async {
+        acpAgentPreset = preset
+        await settings.setACPAgentPreset(preset)
+        if preset != .custom {
+            acpCommand = preset.defaultCommand
+            acpArguments = preset.defaultArgumentsString
+            await settings.setACPCommand(acpCommand)
+            await settings.setACPArguments(acpArguments)
+        }
+        clearACPConnectionTestStatus()
+    }
+
+    func setACPCommand(_ command: String) async {
+        acpCommand = command
+        await settings.setACPCommand(command)
+        await syncACPPresetFromCommandAndArguments()
+        clearACPConnectionTestStatus()
+    }
+
+    func setACPArguments(_ arguments: String) async {
+        acpArguments = arguments
+        await settings.setACPArguments(arguments)
+        await syncACPPresetFromCommandAndArguments()
+        clearACPConnectionTestStatus()
+    }
+
+    func setACPModelID(_ modelID: String) async {
+        acpModelID = modelID
+        await settings.setACPModelID(modelID)
+        clearACPConnectionTestStatus()
+    }
+
+    func testACPConnection() async {
+        guard !isTestingACPConnection else { return }
+        isTestingACPConnection = true
+        clearACPConnectionTestStatus()
+        defer { isTestingACPConnection = false }
+
+        do {
+            let result = try await acpSummaryService.testConnection(
+                configuration: acpConfiguration
+            )
+            acpConnectionTestSuccessMessage = result.displaySummary
+        } catch is CancellationError {
+            return
+        } catch {
+            acpConnectionTestErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func syncACPPresetFromCommandAndArguments() async {
+        let matched = ACPAgentPreset.matching(
+            command: acpCommand,
+            arguments: ACPSummaryConfiguration.parseArguments(acpArguments)
+        )
+        if acpAgentPreset != matched {
+            acpAgentPreset = matched
+            await settings.setACPAgentPreset(matched)
+        }
+    }
+
+    private func clearACPConnectionTestStatus() {
+        acpConnectionTestSuccessMessage = nil
+        acpConnectionTestErrorMessage = nil
     }
 
     func setSkipsSummary(_ value: Bool) async {

@@ -42,6 +42,16 @@ protocol SettingsServiceProtocol: Sendable {
     func setSelectedWhisperModelID(_ id: String?) async
     var selectedSummaryModelID: String? { get async }
     func setSelectedSummaryModelID(_ id: String?) async
+    var summaryProvider: SummaryProvider { get async }
+    func setSummaryProvider(_ provider: SummaryProvider) async
+    var acpAgentPreset: ACPAgentPreset { get async }
+    func setACPAgentPreset(_ preset: ACPAgentPreset) async
+    var acpCommand: String { get async }
+    func setACPCommand(_ command: String) async
+    var acpArguments: String { get async }
+    func setACPArguments(_ arguments: String) async
+    var acpModelID: String { get async }
+    func setACPModelID(_ modelID: String) async
     /// オンのとき、録画後の処理を文字起こしまでで終える
     var skipsSummary: Bool { get async }
     func setSkipsSummary(_ value: Bool) async
@@ -57,6 +67,21 @@ protocol SettingsServiceProtocol: Sendable {
     ) async
 }
 
+extension SettingsServiceProtocol {
+    var acpSummaryConfiguration: ACPSummaryConfiguration {
+        get async {
+            let command = await acpCommand
+            let argsText = await acpArguments
+            let modelID = await acpModelID
+            return ACPSummaryConfiguration(
+                command: command,
+                arguments: ACPSummaryConfiguration.parseArguments(argsText),
+                modelID: modelID
+            )
+        }
+    }
+}
+
 final class SettingsService: SettingsServiceProtocol {
     private let defaults = UserDefaults.standard
 
@@ -65,6 +90,11 @@ final class SettingsService: SettingsServiceProtocol {
         static let outputDirectoryBookmark = "outputDirectoryBookmark"
         static let selectedWhisperModelID = "selectedWhisperModelID"
         static let selectedSummaryModelID = "selectedSummaryModelID"
+        static let summaryProvider = "summaryProvider"
+        static let acpAgentPreset = "acpAgentPreset"
+        static let acpCommand = "acpCommand"
+        static let acpArguments = "acpArguments"
+        static let acpModelID = "acpModelID"
         static let skipsSummary = "skipsSummary"
         static let launchAtLogin = "launchAtLogin"
         static let hasSeenFirstLaunchGuidance = "hasSeenFirstLaunchGuidance"
@@ -133,6 +163,70 @@ final class SettingsService: SettingsServiceProtocol {
     func setSelectedSummaryModelID(_ id: String?) async {
         if let id = id { defaults.set(id, forKey: Keys.selectedSummaryModelID) }
         else { defaults.removeObject(forKey: Keys.selectedSummaryModelID) }
+    }
+
+    var summaryProvider: SummaryProvider {
+        get async {
+            guard let rawValue = defaults.string(forKey: Keys.summaryProvider),
+                  let provider = SummaryProvider(rawValue: rawValue) else {
+                return .ollama
+            }
+            return provider
+        }
+    }
+
+    func setSummaryProvider(_ provider: SummaryProvider) async {
+        defaults.set(provider.rawValue, forKey: Keys.summaryProvider)
+    }
+
+    var acpAgentPreset: ACPAgentPreset {
+        get async {
+            guard let rawValue = defaults.string(forKey: Keys.acpAgentPreset),
+                  let preset = ACPAgentPreset(rawValue: rawValue) else {
+                return .claudeCode
+            }
+            return preset
+        }
+    }
+
+    func setACPAgentPreset(_ preset: ACPAgentPreset) async {
+        defaults.set(preset.rawValue, forKey: Keys.acpAgentPreset)
+    }
+
+    var acpCommand: String {
+        get async {
+            if let stored = defaults.string(forKey: Keys.acpCommand) {
+                return stored
+            }
+            return await acpAgentPreset.defaultCommand
+        }
+    }
+
+    func setACPCommand(_ command: String) async {
+        defaults.set(command, forKey: Keys.acpCommand)
+    }
+
+    var acpArguments: String {
+        get async {
+            if let stored = defaults.string(forKey: Keys.acpArguments) {
+                return stored
+            }
+            return await acpAgentPreset.defaultArgumentsString
+        }
+    }
+
+    func setACPArguments(_ arguments: String) async {
+        defaults.set(arguments, forKey: Keys.acpArguments)
+    }
+
+    var acpModelID: String {
+        get async {
+            defaults.string(forKey: Keys.acpModelID) ?? ""
+        }
+    }
+
+    func setACPModelID(_ modelID: String) async {
+        defaults.set(modelID, forKey: Keys.acpModelID)
     }
 
     var skipsSummary: Bool {
