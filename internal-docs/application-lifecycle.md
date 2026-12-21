@@ -115,7 +115,7 @@ flowchart TD
 5. Ollamaのインストール・起動確認、推奨要約モデルのダウンロードと選択。「要約を作成せずに文字起こしだけ使う」を選ぶと、設定の「要約を作成しない」をオンにして要約モデルなしで次へ進む
 6. 設定内容の確認とセットアップ完了
 
-WhisperモデルはMeetingScribeのApplication Support配下へ保存します。要約モデルはOllamaの `POST /api/pull` をストリーミングで呼び出し、進捗を画面へ表示します。Ollamaの起動と導入済みモデルは `GET /api/tags` で確認します。Ollama本体がない場合は公式ダウンロード、Applicationsへの導入、初回起動を番号付きで案内します。インストール済みでAPIが停止している場合は、セットアップ画面からOllamaを起動できます。モデル取得時にOllamaから更新要求が返った場合は、英語のAPIエラーをそのまま表示せず、最新版の導入手順と公式ダウンロードへのリンクを日本語で表示します。
+Whisperモデルは製品版と開発版で共有する `~/Library/Application Support/MeetingScribe/WhisperModels/` 配下へ保存します。要約モデルはOllamaの `POST /api/pull` をストリーミングで呼び出し、進捗を画面へ表示します。Ollamaの起動と導入済みモデルは `GET /api/tags` で確認します。Ollama本体がない場合は公式ダウンロード、Applicationsへの導入、初回起動を番号付きで案内します。インストール済みでAPIが停止している場合は、セットアップ画面からOllamaを起動できます。モデル取得時にOllamaから更新要求が返った場合は、英語のAPIエラーをそのまま表示せず、最新版の導入手順と公式ダウンロードへのリンクを日本語で表示します。
 
 手順の進め方と設定への書き込みの判断は `InitialSetupFlow` に集めています。
 
@@ -244,10 +244,11 @@ sequenceDiagram
 
 ## 録画ファイルの保存場所と確定
 
-録画中のファイルは設定済み保存先へ直接書かず、アプリのApplication Support配下へ一時保存します。
+録画中のファイルは設定済み保存先へ直接書かず、アプリのApplication Support配下（`AppDataPaths` が解決する可変データ領域）へ一時保存します。
 
 ```text
-~/Library/Application Support/MeetingScribe/InProgress/<UUID>.partial.mp4
+Release: ~/Library/Application Support/MeetingScribe/InProgress/<UUID>.partial.mp4
+Debug:   ~/Library/Application Support/MeetingScribe-Dev/InProgress/<UUID>.partial.mp4
 ```
 
 Writerの正常終了後、設定済み保存先が録画中に削除されていれば同じパスへフォルダを再作成し、作業ファイルを `recording_<日時>.mp4` として移動します。その後、録画後パイプラインが同じ出力フォルダ内で日時と会議名を含む完成名へ移動します。長時間録画を複製しないため、いずれもコピーではなくファイル移動です。
@@ -259,7 +260,8 @@ Writerの正常終了後、設定済み保存先が録画中に削除されて�
 録画履歴は現在の保存先フォルダを表示のたびに走査せず、録画後パイプラインの完了時に録画単位のJSONとして永続化します。
 
 ```text
-~/Library/Application Support/MeetingScribe/RecordingHistory/
+Release: ~/Library/Application Support/MeetingScribe/RecordingHistory/
+Debug:   ~/Library/Application Support/MeetingScribe-Dev/RecordingHistory/
 ├── Records/
 │   └── <録画ジョブID>.json
 └── legacy-output-folder-import-v1
@@ -276,7 +278,8 @@ Writerの正常終了後、設定済み保存先が録画中に削除されて�
 ジョブは開始前に `PipelineJobStore` へ保存します。保存内容はジョブID、録画パス、録画日時、録画時点で選択されていたWhisper/Ollamaモデル、録画開始時の「要約を作成しない」の値、保存先パスとSecurity-Scoped Bookmark、現在フェーズとフェーズ更新時刻です。設定が後から変更されても、未完了ジョブは録画時点のモデル・要約の有無・保存先で再開します。「要約を作成しない」の値を持たない旧バージョンのジョブは要約します。
 
 ```text
-~/Library/Application Support/MeetingScribe/PipelineJobs/
+Release: ~/Library/Application Support/MeetingScribe/PipelineJobs/
+Debug:   ~/Library/Application Support/MeetingScribe-Dev/PipelineJobs/
 ├── Manifests/<ジョブID>.json
 └── Work/<ジョブID>/
     ├── transcript.txt
@@ -325,11 +328,11 @@ Whisper起動中はジョブ作業領域へPIDを記録します。アプリが�
 診断ログは次の場所に保存されます。
 
 ```text
-~/Library/Application Support/MeetingScribe/Logs/<bundle-id>.log
+Release: ~/Library/Application Support/MeetingScribe/Logs/com.shu-pf.MeetingScribe.log
+Debug:   ~/Library/Application Support/MeetingScribe-Dev/Logs/com.shu-pf.MeetingScribe.dev.log
 ```
 
-- Release: `com.shu-pf.MeetingScribe.log`
-- Debug: `com.shu-pf.MeetingScribe.dev.log`
+- 保存先ディレクトリは `AppDataPaths` により Release（`MeetingScribe/Logs/`）と Debug（`MeetingScribe-Dev/Logs/`）で分離し、ファイル名も `<bundle-id>.log` とする
 - 1ファイル最大5MB
 - 3世代のバックアップを保持
 - DEBUGレベルは性能への影響を避けるためOSLogのみに出力

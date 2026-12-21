@@ -70,15 +70,7 @@ nonisolated struct PersistedPipelineJob: Codable, Identifiable, Sendable {
 
 nonisolated enum PipelineWorkspace {
     static func rootDirectory(fileManager: FileManager = .default) throws -> URL {
-        guard let applicationSupportDirectory = fileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        return applicationSupportDirectory
-            .appendingPathComponent("MeetingScribe", isDirectory: true)
-            .appendingPathComponent("PipelineJobs", isDirectory: true)
+        try AppDataPaths.pipelineJobsDirectory(fileManager: fileManager)
     }
 
     static func workDirectory(
@@ -102,8 +94,7 @@ actor PipelineJobStore {
         self.fileManager = fileManager
         let root = baseDirectory
             ?? (try? PipelineWorkspace.rootDirectory(fileManager: fileManager))
-            ?? fileManager.temporaryDirectory
-                .appendingPathComponent("MeetingScribe/PipelineJobs", isDirectory: true)
+            ?? AppDataPaths.pipelineJobsFallbackDirectory(fileManager: fileManager)
         self.manifestsDirectory = root.appendingPathComponent(
             "Manifests",
             isDirectory: true
