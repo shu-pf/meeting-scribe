@@ -15,18 +15,22 @@ BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/MeetingScribe-checks.XXXXXX")"
 trap 'rm -rf "$BUILD_DIR"' EXIT
 
 # Xcode プロジェクトと同じ並行性の設定で型チェックする
-SWIFT_FLAGS=(
+BASE_SWIFT_FLAGS=(
   -parse-as-library
   -default-isolation MainActor
   -enable-upcoming-feature NonisolatedNonsendingByDefault
   -enable-upcoming-feature InferIsolatedConformances
   -enable-upcoming-feature MemberImportVisibility
 )
+# 通常チェックは Debug 相当（-DDEBUG）で実行し、製品版の Application Support を触らない
+SWIFT_FLAGS=("${BASE_SWIFT_FLAGS[@]}" -DDEBUG)
 SUMMARY_SOURCES=(
+  MeetingScribe/Services/AppDataPaths.swift
   MeetingScribe/Services/SummaryService.swift
   MeetingScribe/Services/DiagnosticLogger.swift
 )
 PIPELINE_SOURCES=(
+  MeetingScribe/Services/AppDataPaths.swift
   MeetingScribe/Domain/Pipeline/RecordingPipeline.swift
   MeetingScribe/Domain/Pipeline/PipelineJobStore.swift
   MeetingScribe/Services/SummaryService.swift
@@ -38,7 +42,7 @@ PIPELINE_SOURCES=(
 )
 
 CHECK_NAMES=(
-  pipeline_job_store recording_history_store skip_summary privacy_scrubber
+  app_data_paths pipeline_job_store recording_history_store skip_summary privacy_scrubber
   resummarize long_summary_input summary_input ollama_reconnect
   video_summary long_audio_extraction window_close_signal
 )
@@ -47,12 +51,37 @@ CHECK_NAMES=(
 # ソースのファイルを増やしたり名前を変えたりしたら、ここだけ直す。
 sources_for() {
   case "$1" in
-    pipeline_job_store) SOURCES=(MeetingScribe/Domain/Pipeline/PipelineJobStore.swift) ;;
-    recording_history_store) SOURCES=(MeetingScribe/Domain/History/RecordingHistoryStore.swift) ;;
+    app_data_paths)
+      SOURCES=(
+        MeetingScribe/Services/AppDataPaths.swift
+        MeetingScribe/Domain/Pipeline/PipelineJobStore.swift
+        MeetingScribe/Domain/History/RecordingHistoryStore.swift
+        MeetingScribe/Services/WhisperModelStore.swift
+        MeetingScribe/Services/DiagnosticLogger.swift
+      )
+      ;;
+    pipeline_job_store)
+      SOURCES=(
+        MeetingScribe/Services/AppDataPaths.swift
+        MeetingScribe/Domain/Pipeline/PipelineJobStore.swift
+      )
+      ;;
+    recording_history_store)
+      SOURCES=(
+        MeetingScribe/Services/AppDataPaths.swift
+        MeetingScribe/Domain/History/RecordingHistoryStore.swift
+      )
+      ;;
     privacy_scrubber) SOURCES=(MeetingScribe/Services/PrivacyScrubber.swift) ;;
     skip_summary | resummarize | video_summary) SOURCES=("${PIPELINE_SOURCES[@]}") ;;
     long_summary_input | summary_input | ollama_reconnect) SOURCES=("${SUMMARY_SOURCES[@]}") ;;
-    long_audio_extraction) SOURCES=(MeetingScribe/Services/AudioExtractor.swift MeetingScribe/Services/DiagnosticLogger.swift) ;;
+    long_audio_extraction)
+      SOURCES=(
+        MeetingScribe/Services/AppDataPaths.swift
+        MeetingScribe/Services/AudioExtractor.swift
+        MeetingScribe/Services/DiagnosticLogger.swift
+      )
+      ;;
     window_close_signal) SOURCES=() ;;
     *)
       echo "unknown check: $1 (./scripts/run_checks.sh --list で一覧を表示)" >&2
@@ -64,6 +93,15 @@ sources_for() {
 run_check() {
   local name="$1"; shift
   sources_for "$name"
+  if [[ "$name" == "app_data_paths" ]]; then
+    echo "== check_app_data_paths (Debug)"
+    xcrun swiftc "${SWIFT_FLAGS[@]}" "scripts/check_$name.swift" "${SOURCES[@]}" -o "$BUILD_DIR/check_${name}_debug"
+    "$BUILD_DIR/check_${name}_debug" "$@"
+    echo "== check_app_data_paths (Release)"
+    xcrun swiftc "${BASE_SWIFT_FLAGS[@]}" "scripts/check_$name.swift" "${SOURCES[@]}" -o "$BUILD_DIR/check_${name}_release"
+    "$BUILD_DIR/check_${name}_release" "$@"
+    return
+  fi
   echo "== check_$name"
   xcrun swiftc "${SWIFT_FLAGS[@]}" "scripts/check_$name.swift" ${SOURCES[@]+"${SOURCES[@]}"} -o "$BUILD_DIR/check_$name"
   "$BUILD_DIR/check_$name" "$@"
@@ -78,6 +116,7 @@ if [[ $# -gt 0 ]]; then
   exit 0
 fi
 
+run_check app_data_paths
 run_check pipeline_job_store
 run_check recording_history_store
 run_check skip_summary --no-ollama
