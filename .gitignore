@@ -15,3 +15,6 @@ buildServer.json
 
 # specs/conformance の SwiftPM ビルド成果物
 specs/conformance/.build/
+
+# Orca setup フックがローカルの FSL スキルへ張るシンボリックリンク
+.claude/skills/fsl*

@@ -4,8 +4,8 @@ Mac用ローカル会議議事録アプリ。メニューバー常駐、画面�
 
 ## 作業とリリースの方針
 
-- ブランチは切らず、`main` で直接作業してコミットする
-- 機能や修正が完成し、動作確認まで済んだら、確認を取らずにそのままリリースする。`MARKETING_VERSION` を上げてコミットし、`scripts/release.sh` で GitHub Release と `docs/appcast.xml` の更新・push まで行う（詳細は `internal-docs/dev.md` の「配布」）
+- 開発は Orca ワークツリー上の作業ブランチで行い、`main` 向けの Pull Request を作成する（`main` へ直接コミットしない）
+- リリース（`MARKETING_VERSION` の更新および `scripts/release.sh` の実行）は自動で行わず、オーナーの明示承認後に `main` で実施する（詳細は `internal-docs/dev.md` の「配布」）
 
 ## Build
 
@@ -18,12 +18,18 @@ env DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 ### 言語サーバー
 
-Claude Code はプロジェクト設定 (`.claude/settings.json`) の `swift-lsp` プラグインで SourceKit-LSP を使う。SourceKit-LSP は `.xcodeproj` を直接読めないため、`xcode-build-server` が生成する `buildServer.json` でビルド設定を渡す。`buildServer.json` は端末ごとのパスを含むので git に入れない。新しい端末では次を実行してから一度ビルドする。
+Claude Code はプロジェクト設定 (`.claude/settings.json`) の `swift-lsp` プラグインで SourceKit-LSP を使う。SourceKit-LSP は `.xcodeproj` を直接読めないため、`xcode-build-server` が生成する `buildServer.json` でビルド設定を渡す。`buildServer.json` は端末やワークツリーごとのパスを含むので git に入れない。Orca ワークツリーでは `orca.yaml` の `setup` フック（`scripts/orca_setup.sh`）が自動生成し、アーカイブ時は `archive` フック（`scripts/orca_archive.sh`）が当ワークツリーの DerivedData を片付ける。手動で準備する場合は次を実行してから一度ビルドする。
 
 ```sh
 brew install xcode-build-server
 xcode-build-server config -project MeetingScribe.xcodeproj -scheme "MeetingScribe - Debug"
 ```
+
+### 複数ワークツリー運用時の注意
+
+- Debug アプリの起動や `scripts/check_update_settings_sync.swift` の実行では、`open -b` や他ワークツリーの DerivedData を拾わないよう、自ワークツリーの `build_root`（`buildServer.json` または `xcodebuild -showBuildSettings` で確認）配下の `Build/Products/Debug/MeetingScribe Dev.app` を明示指定する
+- `~/Library/Application Support/MeetingScribe/`（`PipelineJobs`・`RecordingHistory`・`InProgress`・`WhisperModels`）、`UserDefaults`（`com.shu-pf.MeetingScribe.dev`）、Keychain（`com.shu-pf.MeetingScribe.elevenlabs`）、ローカル Ollama（`http://localhost:11434`）はワークツリー間（一部は Release 版とも）で共有されるため、Debug アプリの起動・GUI 動作確認や実 Ollama を使う検証は複数ワークツリーで同時実行せず直列で行う
+- 開発用ワークツリーには誤リリース防止のため `.env` をコピー・リンクしない
 
 ### Debug署名
 
