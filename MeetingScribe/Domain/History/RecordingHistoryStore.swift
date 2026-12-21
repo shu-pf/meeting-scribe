@@ -92,15 +92,7 @@ nonisolated struct PersistedRecordingHistoryItem: Codable, Identifiable, Sendabl
 
 nonisolated enum RecordingHistoryWorkspace {
     static func rootDirectory(fileManager: FileManager = .default) throws -> URL {
-        guard let applicationSupportDirectory = fileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        return applicationSupportDirectory
-            .appendingPathComponent("MeetingScribe", isDirectory: true)
-            .appendingPathComponent("RecordingHistory", isDirectory: true)
+        try AppDataPaths.recordingHistoryDirectory(fileManager: fileManager)
     }
 }
 
@@ -126,8 +118,7 @@ actor RecordingHistoryStore {
         self.fileManager = fileManager
         self.rootDirectory = baseDirectory
             ?? (try? RecordingHistoryWorkspace.rootDirectory(fileManager: fileManager))
-            ?? fileManager.temporaryDirectory
-                .appendingPathComponent("MeetingScribe/RecordingHistory", isDirectory: true)
+            ?? AppDataPaths.recordingHistoryFallbackDirectory(fileManager: fileManager)
         self.recordsDirectory = rootDirectory
             .appendingPathComponent("Records", isDirectory: true)
         self.legacyMigrationMarkerURL = rootDirectory

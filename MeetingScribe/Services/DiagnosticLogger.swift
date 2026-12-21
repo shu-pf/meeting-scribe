@@ -105,19 +105,33 @@ final class DiagnosticLogStore: @unchecked Sendable {
         category: "DiagnosticLog"
     )
 
+    static func resolveLogDirectoryURL(
+        fileManager: FileManager = .default,
+        environment: AppDataPaths.BuildEnvironment = .current
+    ) -> URL {
+        AppDataPaths.logsDirectory(
+            fileManager: fileManager,
+            environment: environment
+        )
+    }
+
+    static func resolveLogFileURL(
+        fileManager: FileManager = .default,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        environment: AppDataPaths.BuildEnvironment = .current
+    ) -> URL {
+        let bundleID = bundleIdentifier ?? "MeetingScribe"
+        return resolveLogDirectoryURL(
+            fileManager: fileManager,
+            environment: environment
+        )
+        .appendingPathComponent("\(bundleID).log", isDirectory: false)
+    }
+
     private init() {
         let fileManager = FileManager.default
-        let applicationSupport = fileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? fileManager.temporaryDirectory
-        self.directoryURL = applicationSupport
-            .appendingPathComponent("MeetingScribe", isDirectory: true)
-            .appendingPathComponent("Logs", isDirectory: true)
-
-        let bundleID = Bundle.main.bundleIdentifier ?? "MeetingScribe"
-        self.fileURL = directoryURL
-            .appendingPathComponent("\(bundleID).log", isDirectory: false)
+        self.directoryURL = Self.resolveLogDirectoryURL(fileManager: fileManager)
+        self.fileURL = Self.resolveLogFileURL(fileManager: fileManager)
 
         do {
             try fileManager.createDirectory(

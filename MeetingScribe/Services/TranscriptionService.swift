@@ -70,10 +70,8 @@ final class TranscriptionService: TranscriptionServiceProtocol {
             }
         }
 
-        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("MeetingScribe/TranscriptionTemp", isDirectory: true)
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("MeetingScribe/TranscriptionTemp", isDirectory: true)
+        let tmpDir = AppDataPaths.transcriptionTempDirectory()
+        let cachesDir = AppDataPaths.transcriptionCachesDirectory()
 
         transcriptionLogger().debug("NSTemporaryDirectory=\(NSTemporaryDirectory(), privacy: .public) tmpDir=\(tmpDir.path, privacy: .public)")
         transcriptionLogger().debug("cachesDir=\(cachesDir.path, privacy: .public) (Containers=\(cachesDir.path.contains("Containers"), privacy: .public))")
