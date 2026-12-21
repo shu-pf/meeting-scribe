@@ -58,6 +58,8 @@ nonisolated struct InitialSetupSnapshot: Equatable, Sendable {
     /// Ollama に入っているモデル。Ollama に接続できなければ nil
     var installedSummaryModelIDs: Set<String>?
     var skipsSummary: Bool
+    /// ACP エージェントによる要約が有効に設定されている
+    var isACPSummaryConfigured: Bool = false
 }
 
 nonisolated struct InitialSetupFlow: Sendable {
@@ -69,6 +71,7 @@ nonisolated struct InitialSetupFlow: Sendable {
     private(set) var hasScreenCapturePermission = false
     private(set) var isWhisperModelInstalled = false
     private(set) var isSummaryModelInstalled = false
+    private(set) var isACPSummaryConfigured = false
     private(set) var skipsSummary = false
     private(set) var isFinished = false
 
@@ -83,7 +86,7 @@ nonisolated struct InitialSetupFlow: Sendable {
         case .outputDirectory: hasOutputDirectory
         case .permissions: hasScreenCapturePermission
         case .transcriptionModel: isWhisperModelInstalled
-        case .summaryModel: isSummaryModelInstalled || skipsSummary
+        case .summaryModel: isSummaryModelInstalled || isACPSummaryConfigured || skipsSummary
         case .complete: false
         }
     }
@@ -103,6 +106,10 @@ nonisolated struct InitialSetupFlow: Sendable {
 
     mutating func observeSkipsSummary(_ value: Bool) {
         skipsSummary = value
+    }
+
+    mutating func observeACPSummaryConfigured(_ configured: Bool) {
+        isACPSummaryConfigured = configured
     }
 
     /// おすすめの Whisper モデルのファイルがあれば、それを選ぶ。
@@ -156,6 +163,7 @@ nonisolated struct InitialSetupFlow: Sendable {
         hasOutputDirectory = snapshot.hasOutputDirectory
         hasScreenCapturePermission = snapshot.hasScreenCapturePermission
         skipsSummary = snapshot.skipsSummary
+        isACPSummaryConfigured = snapshot.isACPSummaryConfigured
         var effects = observeWhisperModel(installed: snapshot.isWhisperModelInstalled)
         effects += observeSummaryModels(snapshot.installedSummaryModelIDs)
 
@@ -164,7 +172,7 @@ nonisolated struct InitialSetupFlow: Sendable {
             if !hasOutputDirectory { .outputDirectory }
             else if !hasScreenCapturePermission { .permissions }
             else if !isWhisperModelInstalled { .transcriptionModel }
-            else if !(skipsSummary || isSummaryModelInstalled) { .summaryModel }
+            else if !(skipsSummary || isSummaryModelInstalled || isACPSummaryConfigured) { .summaryModel }
             else { nil }
 
         if let missing {

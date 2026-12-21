@@ -6,9 +6,192 @@
 import Foundation
 
 /// 要約結果（会議タイトル + 要約本文）
-struct SummarizeResult: Codable, Sendable {
+nonisolated struct SummarizeResult: Codable, Sendable {
     let title: String
     let body: String
+}
+
+/// 要約に使用するバックエンド種別。
+nonisolated enum SummaryProvider: String, CaseIterable, Identifiable, Codable, Sendable {
+    case ollama
+    case acp
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .ollama:
+            "Ollama（ローカル）"
+        case .acp:
+            "ACP エージェント"
+        }
+    }
+}
+
+/// 要約実行時のバックエンドと設定。
+nonisolated enum SummaryTarget: Codable, Equatable, Sendable {
+    case ollama(modelID: String)
+    case acp(ACPSummaryConfiguration)
+
+    var provider: SummaryProvider {
+        switch self {
+        case .ollama:
+            .ollama
+        case .acp:
+            .acp
+        }
+    }
+
+    var isConfigured: Bool {
+        switch self {
+        case .ollama(let modelID):
+            !modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .acp(let configuration):
+            configuration.isValid
+        }
+    }
+}
+
+/// 要約用プロンプト生成・長文分割・応答パースの共通処理（Ollama / ACP 共通）。
+nonisolated enum SummaryPromptBuilder {
+    static func partialPrompt(
+        for transcript: String,
+        index: Int,
+        total: Int
+    ) -> String {
+        """
+        以下は会議文字起こしの全\(total)部分中\(index)番目です。
+        後で全体をまとめられるよう、実際に話された内容を具体性を保って日本語で要約してください。
+        質問と回答、合意、未確定の内容を、発言の確度のまま残してください。
+        推測はしないでください。
+        タイトルは不要です。
+
+        --- 文字起こし部分 ---
+        \(transcript)
+        """
+    }
+
+    static func consolidationPrompt(
+        for summaries: String,
+        index: Int,
+        total: Int
+    ) -> String {
+        """
+        以下は長い会議文字起こしから作った部分要約の全\(total)グループ中\(index)番目です。
+        重複をまとめながら、実際に話された内容を具体性を保って日本語で要約してください。
+        質問と回答、合意、未確定の内容を、発言の確度のまま残してください。
+        推測はしないでください。
+        タイトルは不要です。
+
+        --- 部分要約 ---
+        \(summaries)
+        """
+    }
+
+    static func finalPrompt(for source: String) -> String {
+        """
+        以下の会議内容を、後から内容を理解できる詳しさで日本語要約してください。
+        1行目に簡潔なタイトルを書き、空行を挟んでください。
+        本文は最初に会議全体の概要を書き、続けて話題ごとの番号付き見出しと文章で整理してください。
+        「決定事項」「今後の対応」などの定型項目は作らず、実際の話題を見出しにしてください。
+        会議全体を最後まで確認し、固有名詞や数値を含め、実際に話された内容だけを使ってください。
+        提案、質問、未確定の内容はそのまま書き、推測や補完をしないでください。
+        短さより網羅性を優先し、発言された手順、理由、具体例、未解決事項を残してください。
+
+        --- 会議内容 ---
+        \(source)
+        """
+    }
+
+    static func numberedSections(_ sections: [String]) -> String {
+        sections.enumerated().map { index, section in
+            "## 部分\(index + 1)\n\(section)"
+        }.joined(separator: "\n\n")
+    }
+
+    /// トークン数はUTF-8バイト数を超えないため、未知のtokenizerでも上限を越えない。
+    static func chunk(
+        _ text: String,
+        maximumUTF8Bytes: Int
+    ) -> [String] {
+        guard text.utf8.count > maximumUTF8Bytes else {
+            return [text]
+        }
+
+        var chunks: [String] = []
+        var current = ""
+        var currentBytes = 0
+
+        func flushCurrent() {
+            let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                chunks.append(trimmed)
+            }
+            current = ""
+            currentBytes = 0
+        }
+
+        for paragraph in text.components(separatedBy: "\n") {
+            let paragraphWithBreak = paragraph + "\n"
+            let paragraphBytes = paragraphWithBreak.utf8.count
+            if paragraphBytes <= maximumUTF8Bytes {
+                if currentBytes + paragraphBytes > maximumUTF8Bytes {
+                    flushCurrent()
+                }
+                current += paragraphWithBreak
+                currentBytes += paragraphBytes
+                continue
+            }
+
+            flushCurrent()
+            for character in paragraphWithBreak {
+                let characterBytes = String(character).utf8.count
+                if currentBytes + characterBytes > maximumUTF8Bytes {
+                    flushCurrent()
+                }
+                current.append(character)
+                currentBytes += characterBytes
+            }
+        }
+        flushCurrent()
+        return chunks
+    }
+
+    static func prefix(
+        _ text: String,
+        maximumUTF8Bytes: Int
+    ) -> String {
+        guard text.utf8.count > maximumUTF8Bytes else {
+            return text
+        }
+        var result = ""
+        var byteCount = 0
+        for character in text {
+            let characterBytes = String(character).utf8.count
+            guard byteCount + characterBytes <= maximumUTF8Bytes else {
+                break
+            }
+            result.append(character)
+            byteCount += characterBytes
+        }
+        return result
+    }
+
+    /// LLM の応答を「1行目=タイトル、2行目以降=本文」でパースする
+    static func parseSummarizeResult(_ raw: String) -> SummarizeResult {
+        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let title: String
+        let body: String
+        if lines.isEmpty {
+            title = "無題"
+            body = ""
+        } else {
+            let first = lines[0].trimmingCharacters(in: .whitespaces)
+            title = first.isEmpty ? "無題" : first
+            body = lines.count > 1 ? lines[1...].joined(separator: "\n").trimmingCharacters(in: .whitespaces) : ""
+        }
+        return SummarizeResult(title: title, body: body)
+    }
 }
 
 struct OllamaModelPullProgress: Sendable {
@@ -18,11 +201,35 @@ struct OllamaModelPullProgress: Sendable {
 
 protocol SummaryServiceProtocol: Sendable {
     func summarize(transcript: String, modelID: String) async throws -> SummarizeResult
+    func summarize(
+        transcript: String,
+        target: SummaryTarget,
+        workingDirectory: URL?
+    ) async throws -> SummarizeResult
     func fetchAvailableModelIDs() async throws -> [String]
     func pullModel(
         modelID: String,
         progressHandler: @Sendable @escaping (OllamaModelPullProgress) -> Void
     ) async throws
+}
+
+extension SummaryServiceProtocol {
+    func summarize(
+        transcript: String,
+        target: SummaryTarget,
+        workingDirectory: URL? = nil
+    ) async throws -> SummarizeResult {
+        switch target {
+        case .ollama(let modelID):
+            try await summarize(transcript: transcript, modelID: modelID)
+        case .acp(let configuration):
+            try await ACPSummaryService().summarize(
+                transcript: transcript,
+                configuration: configuration,
+                workingDirectory: workingDirectory
+            )
+        }
+    }
 }
 
 private let ollamaBaseURL = "http://localhost:11434"
@@ -55,15 +262,38 @@ private let preferredChunkUTF8Bytes = Int(
     Double(preferredChunkInputTokens) * estimatedUTF8BytesPerToken
 )
 
-/// 会議文字起こしを、モデルのコンテキスト長に収まる単位へ分割して要約する。
+/// 会議文字起こしを、Ollama または ACP エージェントで要約する。
 final class SummaryService: SummaryServiceProtocol {
     private let session: URLSession
     private let baseURL: URL
+    private let acpService: ACPSummaryService
     private let diagnosticLog = DiagnosticLogger(category: "Summary")
 
-    init(baseURL: URL? = nil, session: URLSession = .shared) {
+    init(
+        baseURL: URL? = nil,
+        session: URLSession = .shared,
+        acpService: ACPSummaryService = ACPSummaryService()
+    ) {
         self.baseURL = baseURL ?? URL(string: ollamaBaseURL)!
         self.session = session
+        self.acpService = acpService
+    }
+
+    func summarize(
+        transcript: String,
+        target: SummaryTarget,
+        workingDirectory: URL? = nil
+    ) async throws -> SummarizeResult {
+        switch target {
+        case .ollama(let modelID):
+            return try await summarize(transcript: transcript, modelID: modelID)
+        case .acp(let configuration):
+            return try await acpService.summarize(
+                transcript: transcript,
+                configuration: configuration,
+                workingDirectory: workingDirectory
+            )
+        }
     }
 
     func summarize(transcript: String, modelID: String) async throws -> SummarizeResult {
@@ -88,7 +318,7 @@ final class SummaryService: SummaryServiceProtocol {
         // 分割時は上限まで詰めず、処理時間と要約の密度が両立する大きさに抑える。
         let chunkByteBudget = min(inputByteBudget, preferredChunkUTF8Bytes)
 
-        let transcriptChunks = Self.chunk(
+        let transcriptChunks = SummaryPromptBuilder.chunk(
             transcript,
             maximumUTF8Bytes: chunkByteBudget
         )
@@ -99,13 +329,13 @@ final class SummaryService: SummaryServiceProtocol {
         )
         if transcriptChunks.count == 1, let transcriptChunk = transcriptChunks.first {
             let raw = try await generate(
-                prompt: Self.finalPrompt(for: transcriptChunk),
+                prompt: SummaryPromptBuilder.finalPrompt(for: transcriptChunk),
                 modelID: modelID,
                 contextLength: contextLength,
                 outputTokens: finalOutputTokens,
                 stage: "最終要約"
             )
-            return Self.parseSummarizeResult(raw)
+            return SummaryPromptBuilder.parseSummarizeResult(raw)
         }
 
         var partialSummaries: [String] = []
@@ -113,7 +343,7 @@ final class SummaryService: SummaryServiceProtocol {
         for (index, chunk) in transcriptChunks.enumerated() {
             try Task.checkCancellation()
             let raw = try await generate(
-                prompt: Self.partialPrompt(
+                prompt: SummaryPromptBuilder.partialPrompt(
                     for: chunk,
                     index: index + 1,
                     total: transcriptChunks.count
@@ -124,7 +354,7 @@ final class SummaryService: SummaryServiceProtocol {
                 stage: "部分要約\(index + 1)/\(transcriptChunks.count)"
             )
             partialSummaries.append(
-                Self.prefix(
+                SummaryPromptBuilder.prefix(
                     raw,
                     maximumUTF8Bytes: max(256, inputByteBudget / 2)
                 )
@@ -139,13 +369,13 @@ final class SummaryService: SummaryServiceProtocol {
             outputTokens: partialOutputTokens
         )
         let raw = try await generate(
-            prompt: Self.finalPrompt(for: consolidated),
+            prompt: SummaryPromptBuilder.finalPrompt(for: consolidated),
             modelID: modelID,
             contextLength: contextLength,
             outputTokens: finalOutputTokens,
             stage: "最終要約"
         )
-        return Self.parseSummarizeResult(raw)
+        return SummaryPromptBuilder.parseSummarizeResult(raw)
     }
 
     private func consolidate(
@@ -159,12 +389,12 @@ final class SummaryService: SummaryServiceProtocol {
 
         while true {
             try Task.checkCancellation()
-            let combined = Self.numberedSections(current)
+            let combined = SummaryPromptBuilder.numberedSections(current)
             if combined.utf8.count <= inputByteBudget {
                 return combined
             }
 
-            let groups = Self.chunk(
+            let groups = SummaryPromptBuilder.chunk(
                 combined,
                 maximumUTF8Bytes: inputByteBudget
             )
@@ -172,7 +402,7 @@ final class SummaryService: SummaryServiceProtocol {
             next.reserveCapacity(groups.count)
             for (index, group) in groups.enumerated() {
                 let raw = try await generate(
-                    prompt: Self.consolidationPrompt(
+                    prompt: SummaryPromptBuilder.consolidationPrompt(
                         for: group,
                         index: index + 1,
                         total: groups.count
@@ -183,7 +413,7 @@ final class SummaryService: SummaryServiceProtocol {
                     stage: "部分要約の統合\(index + 1)/\(groups.count)"
                 )
                 next.append(
-                    Self.prefix(
+                    SummaryPromptBuilder.prefix(
                         raw,
                         maximumUTF8Bytes: max(256, inputByteBudget / 2)
                     )
@@ -392,145 +622,6 @@ final class SummaryService: SummaryServiceProtocol {
             throw SummaryError.invalidResponse
         }
         return contextLength.intValue
-    }
-
-    private static func partialPrompt(
-        for transcript: String,
-        index: Int,
-        total: Int
-    ) -> String {
-        """
-        以下は会議文字起こしの全\(total)部分中\(index)番目です。
-        後で全体をまとめられるよう、実際に話された内容を具体性を保って日本語で要約してください。
-        質問と回答、合意、未確定の内容を、発言の確度のまま残してください。
-        推測はしないでください。
-        タイトルは不要です。
-
-        --- 文字起こし部分 ---
-        \(transcript)
-        """
-    }
-
-    private static func consolidationPrompt(
-        for summaries: String,
-        index: Int,
-        total: Int
-    ) -> String {
-        """
-        以下は長い会議文字起こしから作った部分要約の全\(total)グループ中\(index)番目です。
-        重複をまとめながら、実際に話された内容を具体性を保って日本語で要約してください。
-        質問と回答、合意、未確定の内容を、発言の確度のまま残してください。
-        推測はしないでください。
-        タイトルは不要です。
-
-        --- 部分要約 ---
-        \(summaries)
-        """
-    }
-
-    private static func finalPrompt(for source: String) -> String {
-        """
-        以下の会議内容を、後から内容を理解できる詳しさで日本語要約してください。
-        1行目に簡潔なタイトルを書き、空行を挟んでください。
-        本文は最初に会議全体の概要を書き、続けて話題ごとの番号付き見出しと文章で整理してください。
-        「決定事項」「今後の対応」などの定型項目は作らず、実際の話題を見出しにしてください。
-        会議全体を最後まで確認し、固有名詞や数値を含め、実際に話された内容だけを使ってください。
-        提案、質問、未確定の内容はそのまま書き、推測や補完をしないでください。
-        短さより網羅性を優先し、発言された手順、理由、具体例、未解決事項を残してください。
-
-        --- 会議内容 ---
-        \(source)
-        """
-    }
-
-    private static func numberedSections(_ sections: [String]) -> String {
-        sections.enumerated().map { index, section in
-            "## 部分\(index + 1)\n\(section)"
-        }.joined(separator: "\n\n")
-    }
-
-    /// トークン数はUTF-8バイト数を超えないため、未知のtokenizerでも上限を越えない。
-    private static func chunk(
-        _ text: String,
-        maximumUTF8Bytes: Int
-    ) -> [String] {
-        guard text.utf8.count > maximumUTF8Bytes else {
-            return [text]
-        }
-
-        var chunks: [String] = []
-        var current = ""
-        var currentBytes = 0
-
-        func flushCurrent() {
-            let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                chunks.append(trimmed)
-            }
-            current = ""
-            currentBytes = 0
-        }
-
-        for paragraph in text.components(separatedBy: "\n") {
-            let paragraphWithBreak = paragraph + "\n"
-            let paragraphBytes = paragraphWithBreak.utf8.count
-            if paragraphBytes <= maximumUTF8Bytes {
-                if currentBytes + paragraphBytes > maximumUTF8Bytes {
-                    flushCurrent()
-                }
-                current += paragraphWithBreak
-                currentBytes += paragraphBytes
-                continue
-            }
-
-            flushCurrent()
-            for character in paragraphWithBreak {
-                let characterBytes = String(character).utf8.count
-                if currentBytes + characterBytes > maximumUTF8Bytes {
-                    flushCurrent()
-                }
-                current.append(character)
-                currentBytes += characterBytes
-            }
-        }
-        flushCurrent()
-        return chunks
-    }
-
-    private static func prefix(
-        _ text: String,
-        maximumUTF8Bytes: Int
-    ) -> String {
-        guard text.utf8.count > maximumUTF8Bytes else {
-            return text
-        }
-        var result = ""
-        var byteCount = 0
-        for character in text {
-            let characterBytes = String(character).utf8.count
-            guard byteCount + characterBytes <= maximumUTF8Bytes else {
-                break
-            }
-            result.append(character)
-            byteCount += characterBytes
-        }
-        return result
-    }
-
-    /// LLM の応答を「1行目=タイトル、2行目以降=本文」でパースする
-    private static func parseSummarizeResult(_ raw: String) -> SummarizeResult {
-        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let title: String
-        let body: String
-        if lines.isEmpty {
-            title = "無題"
-            body = ""
-        } else {
-            let first = lines[0].trimmingCharacters(in: .whitespaces)
-            title = first.isEmpty ? "無題" : first
-            body = lines.count > 1 ? lines[1...].joined(separator: "\n").trimmingCharacters(in: .whitespaces) : ""
-        }
-        return SummarizeResult(title: title, body: body)
     }
 
     func fetchAvailableModelIDs() async throws -> [String] {

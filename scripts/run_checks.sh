@@ -27,6 +27,7 @@ SWIFT_FLAGS=("${BASE_SWIFT_FLAGS[@]}" -DDEBUG)
 SUMMARY_SOURCES=(
   MeetingScribe/Services/AppDataPaths.swift
   MeetingScribe/Services/SummaryService.swift
+  MeetingScribe/Services/ACPSummaryService.swift
   MeetingScribe/Services/DiagnosticLogger.swift
 )
 PIPELINE_SOURCES=(
@@ -34,6 +35,7 @@ PIPELINE_SOURCES=(
   MeetingScribe/Domain/Pipeline/RecordingPipeline.swift
   MeetingScribe/Domain/Pipeline/PipelineJobStore.swift
   MeetingScribe/Services/SummaryService.swift
+  MeetingScribe/Services/ACPSummaryService.swift
   MeetingScribe/Services/TranscriptionService.swift
   MeetingScribe/Services/ElevenLabsScribeService.swift
   MeetingScribe/Services/WhisperModelStore.swift
@@ -42,7 +44,7 @@ PIPELINE_SOURCES=(
 )
 
 CHECK_NAMES=(
-  app_data_paths pipeline_job_store recording_history_store skip_summary privacy_scrubber
+  app_data_paths pipeline_job_store recording_history_store skip_summary privacy_scrubber acp_summary
   resummarize long_summary_input summary_input ollama_reconnect
   video_summary long_audio_extraction window_close_signal
 )
@@ -73,7 +75,7 @@ sources_for() {
       )
       ;;
     privacy_scrubber) SOURCES=(MeetingScribe/Services/PrivacyScrubber.swift) ;;
-    skip_summary | resummarize | video_summary) SOURCES=("${PIPELINE_SOURCES[@]}") ;;
+    skip_summary | resummarize | video_summary | acp_summary) SOURCES=("${PIPELINE_SOURCES[@]}") ;;
     long_summary_input | summary_input | ollama_reconnect) SOURCES=("${SUMMARY_SOURCES[@]}") ;;
     long_audio_extraction)
       SOURCES=(
@@ -121,6 +123,7 @@ run_check pipeline_job_store
 run_check recording_history_store
 run_check skip_summary --no-ollama
 run_check privacy_scrubber
+run_check acp_summary
 
 # specs/*.fsl から生成した照合テストを、録画後ジョブの PipelineJobCoordinator と初回セットアップの InitialSetupFlow に対して実行する
 echo "== spec_conformance"

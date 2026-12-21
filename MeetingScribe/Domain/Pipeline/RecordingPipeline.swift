@@ -24,6 +24,32 @@ struct PipelineRequest: Sendable {
     let summaryModelID: String
     /// true のとき要約を作らず、録画と文字起こしだけを保存する
     let skipsSummary: Bool
+    /// 要約バックエンド設定。未指定の旧呼び出しは Ollama として扱う。
+    let summaryTarget: SummaryTarget?
+
+    init(
+        id: UUID,
+        fileURL: URL,
+        outputDirectoryURL: URL,
+        recordingDate: Date,
+        whisperModelID: String,
+        summaryModelID: String,
+        skipsSummary: Bool,
+        summaryTarget: SummaryTarget? = nil
+    ) {
+        self.id = id
+        self.fileURL = fileURL
+        self.outputDirectoryURL = outputDirectoryURL
+        self.recordingDate = recordingDate
+        self.whisperModelID = whisperModelID
+        self.summaryModelID = summaryModelID
+        self.skipsSummary = skipsSummary
+        self.summaryTarget = summaryTarget
+    }
+
+    var resolvedSummaryTarget: SummaryTarget {
+        summaryTarget ?? .ollama(modelID: summaryModelID)
+    }
 }
 
 /// 保存済みの文字起こしから要約だけをやり直す要求
@@ -36,6 +62,47 @@ struct ResummarizeRequest: Sendable {
     let outputDirectoryURL: URL
     let recordingDate: Date
     let summaryModelID: String
+    /// 要約バックエンド設定。未指定の旧呼び出しは Ollama として扱う。
+    let summaryTarget: SummaryTarget?
+
+    init(
+        id: UUID,
+        recordingURL: URL,
+        transcriptURL: URL,
+        existingSummaryURL: URL?,
+        outputDirectoryURL: URL,
+        recordingDate: Date,
+        summaryModelID: String,
+        summaryTarget: SummaryTarget? = nil
+    ) {
+        self.id = id
+        self.recordingURL = recordingURL
+        self.transcriptURL = transcriptURL
+        self.existingSummaryURL = existingSummaryURL
+        self.outputDirectoryURL = outputDirectoryURL
+        self.recordingDate = recordingDate
+        self.summaryModelID = summaryModelID
+        self.summaryTarget = summaryTarget
+    }
+
+    var resolvedSummaryTarget: SummaryTarget {
+        summaryTarget ?? .ollama(modelID: summaryModelID)
+    }
+}
+
+extension PersistedPipelineJob {
+    nonisolated var resolvedSummaryTarget: SummaryTarget {
+        if summaryProvider == SummaryProvider.acp.rawValue {
+            return .acp(
+                ACPSummaryConfiguration(
+                    command: acpCommand ?? "",
+                    arguments: acpArguments ?? [],
+                    modelID: acpModelID
+                )
+            )
+        }
+        return .ollama(modelID: summaryModelID)
+    }
 }
 
 private struct PipelineSummaryCheckpoint: Codable {
@@ -163,10 +230,14 @@ final class RecordingPipeline: RecordingPipelineProtocol {
         }
 
         // 3. 要約 → タイトル取得
-        guard !request.summaryModelID.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        ).isEmpty else {
-            throw RecordingPipelineError.summaryModelNotSelected
+        let summaryTarget = request.resolvedSummaryTarget
+        guard summaryTarget.isConfigured else {
+            switch summaryTarget {
+            case .ollama:
+                throw RecordingPipelineError.summaryModelNotSelected
+            case .acp:
+                throw RecordingPipelineError.acpCommandNotConfigured
+            }
         }
         await onProgress(.summarizing)
         let summaryCheckpoint: PipelineSummaryCheckpoint
@@ -178,11 +249,12 @@ final class RecordingPipeline: RecordingPipelineProtocol {
             diagnosticLog.info("要約チェックポイントから再開")
         } else {
             diagnosticLog.info(
-                "要約開始 modelID=\(request.summaryModelID) characterCount=\(transcript.count)"
+                "要約開始 provider=\(summaryTarget.provider.rawValue) characterCount=\(transcript.count)"
             )
             let summaryResult = try await summary.summarize(
                 transcript: transcript,
-                modelID: request.summaryModelID
+                target: summaryTarget,
+                workingDirectory: workDirectory
             )
             let sanitizedTitle = Self.sanitizeFileName(summaryResult.title)
             let preferredBaseName = "\(dateString)_\(sanitizedTitle)"
@@ -319,10 +391,14 @@ final class RecordingPipeline: RecordingPipelineProtocol {
                 + " transcriptURL=\(request.transcriptURL.path)"
         )
 
-        guard !request.summaryModelID.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        ).isEmpty else {
-            throw RecordingPipelineError.summaryModelNotSelected
+        let summaryTarget = request.resolvedSummaryTarget
+        guard summaryTarget.isConfigured else {
+            switch summaryTarget {
+            case .ollama:
+                throw RecordingPipelineError.summaryModelNotSelected
+            case .acp:
+                throw RecordingPipelineError.acpCommandNotConfigured
+            }
         }
         guard fileManager.fileExists(atPath: request.transcriptURL.path) else {
             throw RecordingPipelineError.transcriptNotFound(request.transcriptURL.path)
@@ -361,11 +437,12 @@ final class RecordingPipeline: RecordingPipelineProtocol {
             diagnosticLog.info("要約チェックポイントから再開")
         } else {
             diagnosticLog.info(
-                "要約開始 modelID=\(request.summaryModelID) characterCount=\(transcript.count)"
+                "要約開始 provider=\(summaryTarget.provider.rawValue) characterCount=\(transcript.count)"
             )
             let summaryResult = try await summary.summarize(
                 transcript: transcript,
-                modelID: request.summaryModelID
+                target: summaryTarget,
+                workingDirectory: workDirectory
             )
             // 既存ファイル名の日時部分を保ち、会議名だけを付け替える。
             let dateString = Self.baseNameDateString(
@@ -584,6 +661,7 @@ final class RecordingPipeline: RecordingPipelineProtocol {
 private enum RecordingPipelineError: LocalizedError {
     case whisperModelNotSelected
     case summaryModelNotSelected
+    case acpCommandNotConfigured
     case recordingNotFound(String)
     case transcriptNotFound(String)
     case transcriptEmpty(String)
@@ -594,6 +672,8 @@ private enum RecordingPipelineError: LocalizedError {
             "文字起こしモデルが選択されていません。設定からモデルをダウンロードしてください。"
         case .summaryModelNotSelected:
             "要約モデルが選択されていません。設定から要約モデルを選択してください。"
+        case .acpCommandNotConfigured:
+            "ACP エージェントのコマンドが設定されていません。設定の「AIモデル」から設定してください。"
         case .recordingNotFound(let path):
             "処理を再開する録画ファイルが見つかりません: \(path)"
         case .transcriptNotFound(let path):
