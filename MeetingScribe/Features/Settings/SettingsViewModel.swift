@@ -57,6 +57,7 @@ final class SettingsViewModel: ObservableObject {
     private let summaryService: SummaryServiceProtocol
     private let acpSummaryService: ACPSummaryService
     private var acpEditGeneration: UInt64 = 0
+    private var acpConnectionTestToken: UInt64 = 0
     private var acpPersistenceTask: Task<Void, Never>?
     private var acpConnectionTestTask: Task<Void, Never>?
 
@@ -197,6 +198,8 @@ final class SettingsViewModel: ObservableObject {
 
     func testACPConnection() {
         guard !isTestingACPConnection else { return }
+        acpConnectionTestToken &+= 1
+        let token = acpConnectionTestToken
         let generation = acpEditGeneration
         let configuration = acpConfiguration
         isTestingACPConnection = true
@@ -205,7 +208,7 @@ final class SettingsViewModel: ObservableObject {
         acpConnectionTestTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.acpEditGeneration == generation {
+                if self.acpConnectionTestToken == token && self.acpEditGeneration == generation {
                     self.isTestingACPConnection = false
                     self.acpConnectionTestTask = nil
                 }
@@ -214,18 +217,23 @@ final class SettingsViewModel: ObservableObject {
                 let result = try await self.acpSummaryService.testConnection(
                     configuration: configuration
                 )
-                guard !Task.isCancelled, self.acpEditGeneration == generation else { return }
+                guard !Task.isCancelled,
+                      self.acpConnectionTestToken == token,
+                      self.acpEditGeneration == generation else { return }
                 self.acpConnectionTestSuccessMessage = result.displaySummary
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled, self.acpEditGeneration == generation else { return }
+                guard !Task.isCancelled,
+                      self.acpConnectionTestToken == token,
+                      self.acpEditGeneration == generation else { return }
                 self.acpConnectionTestErrorMessage = error.localizedDescription
             }
         }
     }
 
     func cancelACPConnectionTest() {
+        acpConnectionTestToken &+= 1
         acpConnectionTestTask?.cancel()
         acpConnectionTestTask = nil
         isTestingACPConnection = false
@@ -262,6 +270,10 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func setSkipsSummary(_ value: Bool) async {
+        if value {
+            cancelACPConnectionTest()
+            clearACPConnectionTestStatus()
+        }
         await settings.setSkipsSummary(value)
         skipsSummary = value
     }

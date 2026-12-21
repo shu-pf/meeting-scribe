@@ -155,6 +155,36 @@ private enum ACPSummaryCheck {
                 "ノイズ出力付きシェルプローブが失敗しました: \(String(describing: probedPATH))"
             )
 
+            // シェル終了後もバックグラウンド子プロセスが stdout を握り続けてもハングせず回収すること
+            let bgChildPIDURL = tempDir.appendingPathComponent("probe-bg-pid.txt")
+            let leakyShellURL = tempDir.appendingPathComponent("leaky-shell.sh")
+            let leakyShellScript = """
+            #!/bin/sh
+            sleep 60 &
+            echo $! > '\(bgChildPIDURL.path)'
+            printf '%s/bg/probe/bin:/usr/bin%s' '\(ACPExecutableResolver.sentinelStart)' '\(ACPExecutableResolver.sentinelEnd)'
+            exit 0
+            """
+            try leakyShellScript.write(to: leakyShellURL, atomically: true, encoding: .utf8)
+            try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: leakyShellURL.path)
+            let leakyStart = Date()
+            let leakyPATH = await ACPExecutableResolver.runLoginShellPATHProbe(
+                environment: ProcessInfo.processInfo.environment,
+                shellOverride: leakyShellURL.path,
+                timeout: .seconds(5)
+            )
+            try require(
+                leakyPATH == "/bg/probe/bin:/usr/bin",
+                "バックグラウンド子プロセス付きシェルプローブが失敗しました: \(String(describing: leakyPATH))"
+            )
+            try require(
+                Date().timeIntervalSince(leakyStart) < 3.0,
+                "バックグラウンド子プロセス保持時にシェルプローブが遅延しました"
+            )
+            if let bgPID = readPID(from: bgChildPIDURL) {
+                try require(!isProcessAlive(bgPID), "シェルプローブのバックグラウンド子プロセス (pid=\(bgPID)) が残っています")
+            }
+
             // 4. 接続テスト（正常系）
             let normalConfig = ACPSummaryConfiguration(
                 command: "python3",

@@ -390,11 +390,8 @@ private nonisolated final class ACPChildProcess: @unchecked Sendable {
             return existing
         }
         let waiterID = UUID()
-        let timeoutTask = Task.detached(priority: .utility) { [weak self] in
-            try? await Task.sleep(for: timeout)
-            self?.cancelExitWaiter(id: waiterID)
-        }
-        defer { timeoutTask.cancel() }
+        let timeoutBox = LockedTaskBox()
+        defer { timeoutBox.cancel() }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 stateLock.lock()
@@ -410,8 +407,15 @@ private nonisolated final class ACPChildProcess: @unchecked Sendable {
                 }
                 exitWaiters[waiterID] = continuation
                 stateLock.unlock()
+
+                // 登録後にタイマーを起動することで、登録前の先行発火による競合を防ぐ。
+                timeoutBox.set(Task.detached(priority: .utility) { [weak self] in
+                    try? await Task.sleep(for: timeout)
+                    self?.cancelExitWaiter(id: waiterID)
+                })
             }
         } onCancel: {
+            timeoutBox.cancel()
             self.cancelExitWaiter(id: waiterID)
         }
     }
@@ -728,10 +732,11 @@ nonisolated enum ACPExecutableResolver {
             return nil
         }
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            drainGroup.notify(queue: .global(qos: .utility)) {
-                continuation.resume()
-            }
+        // シェル終了後にバックグラウンド子プロセスが stdout/stderr を握り続けても
+        // 永久ハングしないよう短い上限で待ち、超過時はプロセスグループを片付ける。
+        let drained = await waitForDispatchGroup(drainGroup, timeoutMilliseconds: 300)
+        if !drained {
+            await child.terminateProcessGroup(gracePeriod: .milliseconds(200))
         }
 
         guard exitCode == 0 else { return nil }
@@ -739,6 +744,27 @@ nonisolated enum ACPExecutableResolver {
             return nil
         }
         return parseSentinelPATH(from: output)
+    }
+
+    private static func waitForDispatchGroup(
+        _ group: DispatchGroup,
+        timeoutMilliseconds: Int
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let once = LockedOnceFlag()
+            @Sendable func finish(_ value: Bool) {
+                guard once.tryClaim() else { return }
+                continuation.resume(returning: value)
+            }
+            group.notify(queue: .global(qos: .utility)) {
+                finish(true)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(
+                deadline: .now() + .milliseconds(timeoutMilliseconds)
+            ) {
+                finish(false)
+            }
+        }
     }
 
     private static func drainHandle(_ handle: FileHandle, into buffer: LockedCappedDataBuffer) {
@@ -1790,11 +1816,8 @@ private actor ACPStdioClient {
     private func waitForStderrEOF(timeout: Duration) async {
         guard !stderrDone else { return }
         let waiterID = UUID()
-        let timeoutTask = Task.detached(priority: .utility) { [weak self] in
-            try? await Task.sleep(for: timeout)
-            await self?.cancelStderrWaiter(id: waiterID)
-        }
-        defer { timeoutTask.cancel() }
+        let timeoutBox = LockedTaskBox()
+        defer { timeoutBox.cancel() }
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if stderrDone || Task.isCancelled {
@@ -1802,8 +1825,14 @@ private actor ACPStdioClient {
                     return
                 }
                 stderrWaiters[waiterID] = continuation
+                // 登録後にタイマーを起動することで、登録前の先行発火による競合を防ぐ。
+                timeoutBox.set(Task.detached(priority: .utility) { [weak self] in
+                    try? await Task.sleep(for: timeout)
+                    await self?.cancelStderrWaiter(id: waiterID)
+                })
             }
         } onCancel: {
+            timeoutBox.cancel()
             Task.detached(priority: .utility) { [weak self] in
                 await self?.cancelStderrWaiter(id: waiterID)
             }
@@ -1890,6 +1919,46 @@ private actor ACPStdioClient {
             }
         }
         try? handle.close()
+    }
+}
+
+private nonisolated final class LockedOnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func tryClaim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !claimed else { return false }
+        claimed = true
+        return true
+    }
+}
+
+private nonisolated final class LockedTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var cancelled = false
+
+    func set(_ newTask: Task<Void, Never>) {
+        lock.lock()
+        let shouldCancel = cancelled
+        if !shouldCancel {
+            task = newTask
+        }
+        lock.unlock()
+        if shouldCancel {
+            newTask.cancel()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let current = task
+        task = nil
+        lock.unlock()
+        current?.cancel()
     }
 }
 
