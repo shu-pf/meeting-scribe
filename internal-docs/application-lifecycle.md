@@ -114,7 +114,7 @@ flowchart TD
 
 ## 初回必須セットアップ
 
-`FirstLaunchTriggerView` は、初期設定完了フラグがない場合に設定ウィンドウを開きます。設定画面は `Window` シーンで1枚だけ生成し、初回案内とメニューバーの「設定を開く」が同時または繰り返し呼ばれても既存ウィンドウを前面へ戻します。`FirstLaunchGuidanceView` と `InitialSetupViewModel` が次の6ステップを順番に表示し、各ステップの必須条件を満たすまで「次へ」を無効にします。シートは操作で閉じられず、最後の完了操作を行ったときだけ `hasSeenFirstLaunchGuidance` を保存します。現在のステップもUserDefaultsへ保存するため、権限反映のための再起動やViewの再生成が発生しても途中から再開できます。
+`FirstLaunchTriggerView` は、初期設定完了フラグがない場合に設定ウィンドウを開きます。また、メニューバー常駐中にアプリアイコンが再クリック（`open -a` 等）された場合も `AppDelegate.applicationShouldHandleReopen` 経由で設定ウィンドウを前面へ開きます。設定画面は `Window` シーンで1枚だけ生成し、初回案内とメニューバーの「設定を開く」・アプリ再クリックが同時または繰り返し呼ばれても既存ウィンドウを前面へ戻します。`ContentView` は初回未完了時に `FirstLaunchGuidanceView` をルートビューとして直接表示し（モーダルシートで通常終了を阻害せず、⌘Q やウィンドウ閉鎖が可能）、完了時に `hasSeenFirstLaunchGuidance` を保存して `SettingsView` へ切り替えることで最新設定を即座に反映します。`FirstLaunchGuidanceView` と `InitialSetupViewModel` が次の6ステップを順番に表示し、各ステップの必須条件を満たすまで「次へ」を無効にします。現在のステップもUserDefaultsへ保存するため、権限反映のための再起動やウィンドウ閉鎖が発生しても途中から再開できます。また、ステップ1のエラー自動送信トグルは表示時点では Sentry SDK を起動せず、ユーザーが次へ進んだタイミングで選択を反映します。
 
 1. ローカル処理、必要容量、セットアップ内容の説明
 2. 録画・文字起こし・要約の完成ファイルを置く保存先の選択

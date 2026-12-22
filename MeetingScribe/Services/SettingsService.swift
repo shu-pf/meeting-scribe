@@ -245,6 +245,10 @@ final class SettingsService: SettingsServiceProtocol {
         defaults.set(enabled, forKey: Keys.launchAtLogin)
     }
 
+    static var hasSeenFirstLaunchGuidanceSynchronously: Bool {
+        UserDefaults.standard.bool(forKey: Keys.hasSeenFirstLaunchGuidance)
+    }
+
     var hasSeenFirstLaunchGuidance: Bool {
         get async { defaults.bool(forKey: Keys.hasSeenFirstLaunchGuidance) }
     }

@@ -135,10 +135,19 @@ struct MenuBarView: View {
 
             Divider()
 
-            Button("設定を開く") {
-                openSettings()
+            HStack {
+                Button("設定を開く") {
+                    openSettings()
+                }
+                .buttonStyle(.bordered)
+
+                Spacer()
+
+                Button("MeetingScribeを終了") {
+                    NSApp.terminate(nil)
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
         }
         .frame(width: 320)
         .padding(12)

@@ -29,6 +29,56 @@ enum InitialSetupSummaryChoice: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Ollama の導入状態（GUI アプリ版 / CLI 版を区別して検出する）。
+nonisolated struct OllamaInstallationStatus: Equatable, Sendable {
+    let hasGUIApp: Bool
+    let hasCLI: Bool
+
+    var isInstalled: Bool {
+        hasGUIApp || hasCLI
+    }
+}
+
+nonisolated enum OllamaInstallationDetector {
+    static let guiBundleIdentifier = "com.electron.ollama"
+    static let defaultCLICandidatePaths = [
+        "/opt/homebrew/bin/ollama",
+        "/usr/local/bin/ollama",
+        "/usr/bin/ollama",
+    ]
+
+    static func detect(
+        hasGUIApp: () -> Bool = {
+            NSWorkspace.shared.urlForApplication(
+                withBundleIdentifier: guiBundleIdentifier
+            ) != nil
+        },
+        candidateCLIPaths: [String]? = nil,
+        environmentPath: String? = ProcessInfo.processInfo.environment["PATH"],
+        fileManager: FileManager = .default
+    ) -> OllamaInstallationStatus {
+        let guiInstalled = hasGUIApp()
+        let searchPaths: [String]
+        if let candidateCLIPaths {
+            searchPaths = candidateCLIPaths
+        } else {
+            let envPaths = (environmentPath ?? "")
+                .split(separator: ":")
+                .map { String($0) }
+                .filter { !$0.isEmpty }
+                .map { URL(fileURLWithPath: $0).appendingPathComponent("ollama").path }
+            searchPaths = defaultCLICandidatePaths + envPaths
+        }
+        let cliInstalled = searchPaths.contains { path in
+            var isDirectory: ObjCBool = false
+            return fileManager.fileExists(atPath: path, isDirectory: &isDirectory)
+                && !isDirectory.boolValue
+                && fileManager.isExecutableFile(atPath: path)
+        }
+        return OllamaInstallationStatus(hasGUIApp: guiInstalled, hasCLI: cliInstalled)
+    }
+}
+
 struct InitialSetupRecommendation: Sendable {
     static let whisperModelID = "large-v3-turbo"
 
@@ -74,7 +124,11 @@ final class InitialSetupViewModel {
     private(set) var isCompleting = false
 
     var isOllamaAvailable = false
-    var isOllamaInstalled = false
+    var isOllamaAppInstalled = false
+    var isOllamaCLIInstalled = false
+    var isOllamaInstalled: Bool {
+        isOllamaAppInstalled || isOllamaCLIInstalled
+    }
     var isCheckingOllama = false
     private var ollamaErrorMessage: String?
 
@@ -196,8 +250,14 @@ final class InitialSetupViewModel {
 
     func load() async {
         flow.restore(savedStepRawValue: await settings.initialSetupStepRawValue)
-        outputDirectoryPath = await settings.outputDirectoryURL?.path ?? ""
-        flow.observeOutputDirectory(!outputDirectoryPath.isEmpty)
+        if let outputDirectory = await settings.outputDirectoryURL,
+           Self.isExistingDirectory(outputDirectory) {
+            outputDirectoryPath = outputDirectory.path
+            flow.observeOutputDirectory(true)
+        } else {
+            outputDirectoryPath = ""
+            flow.observeOutputDirectory(false)
+        }
         let savedSkipsSummary = await settings.skipsSummary
         let savedProvider = await settings.summaryProvider
         acpAgentPreset = await settings.acpAgentPreset
@@ -432,10 +492,9 @@ final class InitialSetupViewModel {
         ollamaErrorMessage = nil
         defer { isCheckingOllama = false }
 
-        isOllamaInstalled =
-            NSWorkspace.shared.urlForApplication(
-                withBundleIdentifier: "com.electron.ollama"
-            ) != nil
+        let installation = OllamaInstallationDetector.detect()
+        isOllamaAppInstalled = installation.hasGUIApp
+        isOllamaCLIInstalled = installation.hasCLI
         do {
             let modelIDs = try await summaryService.fetchAvailableModelIDs()
             isOllamaAvailable = true
@@ -462,11 +521,12 @@ final class InitialSetupViewModel {
 
     func launchOllama() async {
         guard let appURL = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: "com.electron.ollama"
+            withBundleIdentifier: OllamaInstallationDetector.guiBundleIdentifier
         ) else {
-            isOllamaInstalled = false
-            ollamaErrorMessage =
-                "Ollamaがまだインストールされていません。公式サイトからインストールしてください。"
+            isOllamaAppInstalled = false
+            ollamaErrorMessage = isOllamaCLIInstalled
+                ? "CLI版Ollamaはターミナルで `ollama serve` または `brew services start ollama` を実行して起動してください。"
+                : "Ollamaがまだインストールされていません。公式サイトからインストールしてください。"
             return
         }
 
