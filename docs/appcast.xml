@@ -3,6 +3,15 @@
     <channel>
         <title>MeetingScribe</title>
         <item>
+            <title>1.5.1</title>
+            <pubDate>Tue, 22 Dec 2026 14:36:58 +0900</pubDate>
+            <sparkle:version>155</sparkle:version>
+            <sparkle:shortVersionString>1.5.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/shu-pf/meeting-scribe/releases/download/v1.5.1/MeetingScribe.dmg" length="7007609" type="application/octet-stream" sparkle:edSignature="UxhU1Zelw0F3Xu1kWlbrF5ZFFiBkS38EjT9NT0gnnt8X397tMuwgSTmX3p9nDE1H/M3/MK9bo9ENNi/DNTutCQ=="/>
+        </item>
+        <item>
             <title>1.5.0</title>
             <pubDate>Mon, 21 Dec 2026 16:26:18 +0900</pubDate>
             <sparkle:version>151</sparkle:version>
@@ -19,15 +28,6 @@
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/shu-pf/meeting-scribe/releases/download/v1.4.9/MeetingScribe.dmg" length="6763184" type="application/octet-stream" sparkle:edSignature="S/CAcGfC2PIuLZZ2tARxoXSIefKQt42eEqyitFqRyIVc8K4NfjsjIbZYC2u6l+g1n1MtyJBa8OID1bLBwNCEBQ=="/>
-        </item>
-        <item>
-            <title>1.4.8</title>
-            <pubDate>Sat, 14 Nov 2026 19:24:22 +0900</pubDate>
-            <sparkle:version>132</sparkle:version>
-            <sparkle:shortVersionString>1.4.8</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/shu-pf/meeting-scribe/releases/download/v1.4.8/MeetingScribe.dmg" length="6762532" type="application/octet-stream" sparkle:edSignature="NdEYXlUPPbdL5NFuyqDb0WJWRJvBgS7Am1cCgK6IfbUjGR2enS8RV7p8PysSZpjvsq+MBedeRVr29fQBNdSBDQ=="/>
         </item>
     </channel>
 </rss>
