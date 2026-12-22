@@ -45,6 +45,7 @@ PIPELINE_SOURCES=(
 
 CHECK_NAMES=(
   app_data_paths pipeline_job_store recording_history_store skip_summary privacy_scrubber acp_summary
+  initial_setup_helpers
   resummarize long_summary_input summary_input ollama_reconnect
   video_summary long_audio_extraction window_close_signal
 )
@@ -75,6 +76,20 @@ sources_for() {
       )
       ;;
     privacy_scrubber) SOURCES=(MeetingScribe/Services/PrivacyScrubber.swift) ;;
+    initial_setup_helpers)
+      SOURCES=(
+        MeetingScribe/Features/Settings/ErrorReportingDisclosure.swift
+        MeetingScribe/Features/Settings/InitialSetupFlow.swift
+        MeetingScribe/Features/Settings/InitialSetupViewModel.swift
+        MeetingScribe/Services/SettingsService.swift
+        MeetingScribe/Services/WhisperModelStore.swift
+        MeetingScribe/Services/WhisperModelDownloader.swift
+        MeetingScribe/Services/SummaryService.swift
+        MeetingScribe/Services/ACPSummaryService.swift
+        MeetingScribe/Services/AppDataPaths.swift
+        MeetingScribe/Services/DiagnosticLogger.swift
+      )
+      ;;
     skip_summary | resummarize | video_summary | acp_summary) SOURCES=("${PIPELINE_SOURCES[@]}") ;;
     long_summary_input | summary_input | ollama_reconnect) SOURCES=("${SUMMARY_SOURCES[@]}") ;;
     long_audio_extraction)
@@ -124,6 +139,7 @@ run_check recording_history_store
 run_check skip_summary --no-ollama
 run_check privacy_scrubber
 run_check acp_summary
+run_check initial_setup_helpers
 
 # specs/*.fsl から生成した照合テストを、録画後ジョブの PipelineJobCoordinator と初回セットアップの InitialSetupFlow に対して実行する
 echo "== spec_conformance"

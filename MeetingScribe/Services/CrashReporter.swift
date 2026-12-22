@@ -10,18 +10,23 @@ import Sentry
 /// 送るのはエラーの種類・スタックトレース・アプリと macOS の版で、
 /// 会議の内容・会議名・ファイル名・パスは `PrivacyScrubber` で伏せてから送る。
 nonisolated enum CrashReporter {
-    private static let preferenceKey = "crashReportingEnabled"
+    private static let preferenceKey = ErrorReportingPreference.key
 
     /// Info.plist の `SentryDSN`。空ならエラーレポートの機能ごと出さない
     static var isAvailable: Bool { dsn != nil }
 
     static var isEnabled: Bool {
-        UserDefaults.standard.bool(forKey: preferenceKey)
+        ErrorReportingPreference.isEnabled()
     }
 
     /// 送信するかをまだ選んでいない。アップデートで来た既存ユーザーは未選択のまま送らない
     static var hasChosen: Bool {
-        UserDefaults.standard.object(forKey: preferenceKey) != nil
+        ErrorReportingPreference.hasChosen()
+    }
+
+    /// 初回セットアップ画面のトグル初期値。表示時点では SDK を起動せず、確定時に `setEnabled(_:)` を呼ぶ。
+    static func initialSetupDefaultSelection() -> Bool {
+        ErrorReportingPreference.initialSetupDefaultSelection(isAvailable: isAvailable)
     }
 
     private static var dsn: String? {
@@ -65,12 +70,6 @@ nonisolated enum CrashReporter {
         }
     }
     #endif
-
-    /// 初回セットアップで、送信をオンにした状態の選択肢を見せる
-    static func enableByDefaultIfUnchosen() {
-        guard isAvailable, !hasChosen else { return }
-        setEnabled(true)
-    }
 
     static func setEnabled(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: preferenceKey)

@@ -10,7 +10,7 @@ import SwiftUI
 @MainActor
 struct FirstLaunchGuidanceView: View {
     @State private var viewModel = InitialSetupViewModel()
-    @State private var sendsErrorReports = CrashReporter.isEnabled
+    @State private var sendsErrorReports = CrashReporter.initialSetupDefaultSelection()
 
     let onComplete: () -> Void
 
@@ -36,12 +36,18 @@ struct FirstLaunchGuidanceView: View {
                     viewModel.moveBack()
                 },
                 onForward: {
+                    if viewModel.currentStep == .welcome, CrashReporter.isAvailable {
+                        CrashReporter.setEnabled(sendsErrorReports)
+                    }
                     viewModel.moveForward()
                 },
                 onComplete: {
                     Task {
                         // 設定と環境を読み直し、欠けていれば完了せずにその手順へ戻す
                         if await viewModel.complete() {
+                            if CrashReporter.isAvailable, !CrashReporter.hasChosen {
+                                CrashReporter.setEnabled(sendsErrorReports)
+                            }
                             onComplete()
                         }
                     }
@@ -50,17 +56,11 @@ struct FirstLaunchGuidanceView: View {
         }
         .frame(width: 680, height: 590)
         .task {
-            CrashReporter.enableByDefaultIfUnchosen()
-            sendsErrorReports = CrashReporter.isEnabled
             await viewModel.load()
-        }
-        .onChange(of: sendsErrorReports) { _, enabled in
-            CrashReporter.setEnabled(enabled)
         }
         .onDisappear {
             viewModel.cancelACPConnectionTest()
         }
-        .interactiveDismissDisabled(true)
     }
 
     @ViewBuilder
@@ -304,6 +304,13 @@ private struct InitialSetupPermissionsStep: View {
                 }
             }
         }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: NSApplication.didBecomeActiveNotification
+            )
+        ) { _ in
+            viewModel.refreshPermissionStatuses()
+        }
     }
 
     private func openPrivacySettings() {
@@ -341,7 +348,10 @@ private struct InitialSetupWhisperStep: View {
                 ProgressView(value: viewModel.whisperDownloadProgress) {
                     Text("Whisperモデルをダウンロード中…")
                 } currentValueLabel: {
-                    Text(viewModel.whisperDownloadProgress, format: .percent)
+                    Text(
+                        viewModel.whisperDownloadProgress,
+                        format: .percent.precision(.fractionLength(0))
+                    )
                 }
                 .progressViewStyle(.linear)
 
@@ -424,12 +434,12 @@ private struct InitialSetupSummaryStep: View {
             )
 
             HStack {
-                if viewModel.isOllamaInstalled {
+                if viewModel.isOllamaAppInstalled {
                     Button("Ollamaを起動") {
                         Task { await viewModel.launchOllama() }
                     }
                     .buttonStyle(.borderedProminent)
-                } else {
+                } else if !viewModel.isOllamaCLIInstalled {
                     Link(
                         "Ollama公式ダウンロードを開く",
                         destination: URL(string: "https://ollama.com/download")!
@@ -446,7 +456,7 @@ private struct InitialSetupSummaryStep: View {
                 ProgressView(value: progress) {
                     Text(viewModel.summaryDownloadStatus)
                 } currentValueLabel: {
-                    Text(progress, format: .percent)
+                    Text(progress, format: .percent.precision(.fractionLength(0)))
                 }
                 .progressViewStyle(.linear)
             } else {
@@ -630,11 +640,18 @@ private struct InitialSetupSummaryStep: View {
     }
 
     private var ollamaSetupInstructions: [String] {
-        if viewModel.isOllamaInstalled {
+        if viewModel.isOllamaAppInstalled {
             return [
                 "Ollamaはインストール済みですが、ローカルAPIへ接続できません",
                 "「Ollamaを起動」を押し、メニューバーにOllamaが表示されるまで待ちます",
                 "接続できると、この画面から要約モデルを取得できます",
+            ]
+        }
+        if viewModel.isOllamaCLIInstalled {
+            return [
+                "CLI版のOllamaはインストール済みですが、ローカルAPIへ接続できません",
+                "ターミナルで `ollama serve` または `brew services start ollama` を実行してください",
+                "起動後に「Ollamaをもう一度確認」を押すと、この画面から要約モデルを取得できます",
             ]
         }
         return [

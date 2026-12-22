@@ -7,33 +7,44 @@
 
 import SwiftUI
 
-/// 設定ウィンドウのルート。アプリクリックで開くメインウィンドウに表示する。
+/// 設定ウィンドウのルート。初回起動時は必須セットアップを直接表示し、
+/// 完了後に設定画面へ切り替えることで、セットアップ中の通常終了（⌘Q）と完了直後の最新設定表示を両立する。
 struct ContentView: View {
-    @State private var showFirstLaunchGuidance = false
+    private enum Mode {
+        case initialSetup
+        case settings
+    }
+
+    @State private var mode: Mode = SettingsService.hasSeenFirstLaunchGuidanceSynchronously
+        ? .settings
+        : .initialSetup
     private let settings = SettingsService()
 
     var body: some View {
-        SettingsView()
-            .onAppear {
-                NSApp.setActivationPolicy(.regular)
-            }
-            .onDisappear {
-                NSApp.setActivationPolicy(.accessory)
-            }
-            .task {
-                guard await !settings.hasSeenFirstLaunchGuidance else { return }
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                showFirstLaunchGuidance = true
-            }
-            .sheet(isPresented: $showFirstLaunchGuidance) {
+        Group {
+            switch mode {
+            case .initialSetup:
                 FirstLaunchGuidanceView {
                     Task {
                         await settings.setHasSeenFirstLaunchGuidance(true)
                         await settings.setInitialSetupStepRawValue(0)
-                        showFirstLaunchGuidance = false
+                        mode = .settings
                     }
                 }
+            case .settings:
+                SettingsView()
             }
+        }
+        .onAppear {
+            NSApp.setActivationPolicy(.regular)
+        }
+        .onDisappear {
+            NSApp.setActivationPolicy(.accessory)
+        }
+        .task {
+            let hasCompleted = await settings.hasSeenFirstLaunchGuidance
+            mode = hasCompleted ? .settings : .initialSetup
+        }
     }
 }
 
