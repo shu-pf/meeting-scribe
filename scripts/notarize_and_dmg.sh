@@ -12,6 +12,7 @@
 #
 # 任意:
 #   DIST_DIR, SPARKLE_BIN_DIR
+#   CREATE_DMG_SKIP_FINDER=1 … Finder の AppleScript がタイムアウトする環境で DMG の配置調整を省く
 #   APP_VERSION … 例 1.2.0。指定時、dist の .app の版情報を署名前に上書きし、
 #                 appcast 用 URL は GitHub Releases（shu-pf/meeting-scribe）向けに自動設定する
 #   DOWNLOAD_URL_PREFIX … appcast 用 URL を手で上書きしたいときのみ
@@ -229,7 +230,12 @@ if command -v create-dmg &>/dev/null; then
   DMG_SOURCE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/MeetingScribe-dmg.XXXXXX")"
   trap 'rm -rf "$DMG_SOURCE_DIR"' EXIT
   ditto --norsrc "$STAGING_APP" "$DMG_SOURCE_DIR/$APP_NAME.app"
+  CREATE_DMG_ARGS=()
+  if [[ "${CREATE_DMG_SKIP_FINDER:-0}" == "1" ]]; then
+    CREATE_DMG_ARGS+=(--skip-jenkins)
+  fi
   create-dmg \
+    "${CREATE_DMG_ARGS[@]}" \
     --volname "$APP_NAME" \
     --codesign "$NOTARY_IDENTITY" \
     --overwrite \
