@@ -116,7 +116,7 @@ final class MenuBarViewModel: ObservableObject {
     @Published private(set) var isSummaryModelSet = false
     /// 選択中の要約エンジン
     @Published private(set) var summaryProvider: SummaryProvider = .ollama
-    /// 設定の「要約を作成しない」がオンか
+    /// 設定の「要約を作成する」がオフ（要約をスキップ）か
     @Published private(set) var skipsSummary = false
     @Published var isShowingMicrophoneChoice = false
     @Published private(set) var isPreparingRecording = false
@@ -127,17 +127,19 @@ final class MenuBarViewModel: ObservableObject {
     private let pipelineJobStore: PipelineJobStore
     private let recordingHistoryStore: RecordingHistoryStore
     private let whisperModelStore: WhisperModelStoreProtocol
+    private let notificationCenter: NotificationCenter
     private let diagnosticLog = DiagnosticLogger(category: "MenuBar")
     /// 録画用のセキュリティスコープ付き出力フォルダ
     private var recordingSecurityScopedDirectory: URL?
     /// 録画完了後に作業領域から移動する最終保存先
     private var recordingDestinationURL: URL?
-    /// 録画開始時の「要約を作成しない」設定。録画後のジョブへ引き継ぐ。
-    private var recordingSkipsSummary = false
     /// 録画後ジョブの起動・一時停止・再開の判断。設計は specs/pipeline_jobs.fsl
     private var jobCoordinator = PipelineJobCoordinator<PersistedPipelineJob>()
     /// 実行 1 回分 (Run) ごとの Task
     private var pipelineTasks: [PipelineJobCoordinator<PersistedPipelineJob>.RunID: Task<Void, Never>] = [:]
+    /// 再実行時に最新設定へ更新したジョブ設定の保持（完了までスリープ復帰でも引き継ぐ）
+    private var retriedJobOverrides: [UUID: PersistedPipelineJob] = [:]
+    private var settingsObserverCancellables: Set<AnyCancellable> = []
     private var hasRestoredPipelineJobs = false
     var activePipelineJobCount: Int {
         pipelineJobs.count { job in
@@ -167,19 +169,49 @@ final class MenuBarViewModel: ObservableObject {
         pipeline: RecordingPipelineProtocol? = nil,
         whisperModelStore: WhisperModelStoreProtocol? = nil,
         pipelineJobStore: PipelineJobStore? = nil,
-        recordingHistoryStore: RecordingHistoryStore? = nil
+        recordingHistoryStore: RecordingHistoryStore? = nil,
+        notificationCenter: NotificationCenter = .default
     ) {
-        let settingsInstance = settings ?? SettingsService()
+        let settingsInstance = settings ?? SettingsService(
+            notificationCenter: notificationCenter
+        )
         self.recording = recording ?? RecordingService()
         self.settings = settingsInstance
         self.whisperModelStore = whisperModelStore ?? WhisperModelStore.shared
         self.pipelineJobStore = pipelineJobStore ?? PipelineJobStore()
         self.recordingHistoryStore = recordingHistoryStore
             ?? RecordingHistoryStore()
+        self.notificationCenter = notificationCenter
         self.pipeline = pipeline ?? RecordingPipeline(
             transcription: TranscriptionService(),
             summary: SummaryService()
         )
+        observeSettingsChanges()
+        Task { [weak self] in
+            await self?.refreshSettingsState()
+        }
+    }
+
+    private func observeSettingsChanges() {
+        notificationCenter
+            .publisher(for: .meetingScribeSettingsDidChange)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.refreshSettingsState()
+                }
+            }
+            .store(in: &settingsObserverCancellables)
+
+        if notificationCenter === NotificationCenter.default {
+            NotificationCenter.default
+                .publisher(for: UserDefaults.didChangeNotification)
+                .sink { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        await self?.refreshSettingsState()
+                    }
+                }
+                .store(in: &settingsObserverCancellables)
+        }
     }
 
     func startRecording() {
@@ -255,7 +287,6 @@ final class MenuBarViewModel: ObservableObject {
                     .appendingPathComponent(UUID().uuidString)
                     .appendingPathExtension("partial.mp4")
                 recordingDestinationURL = destinationURL
-                recordingSkipsSummary = skipsSummary
                 try await recording.startRecording(
                     displayID: selectedDisplayID,
                     windowID: selectedWindowID,
@@ -278,7 +309,7 @@ final class MenuBarViewModel: ObservableObject {
                 isPreparingRecording = false
                 errorMessage = nil
                 diagnosticLog.info(
-                    "録画中状態へ遷移 stagingURL=\(stagingURL.path) destinationURL=\(destinationURL.path)"
+                    "録画中状態へ遷移 stagingURL=\(stagingURL.path) destinationURL=\(destinationURL.path) skipsSummary=\(skipsSummary)"
                 )
             } catch {
                 recordingDestinationURL = nil
@@ -298,10 +329,7 @@ final class MenuBarViewModel: ObservableObject {
                 errorMessage = nil
                 // 録画用のセキュリティスコープを解放し、パイプライン専用に新たに取得する
                 releaseRecordingSecurityScopedDirectory()
-                runPipelineInBackground(
-                    fileURL: fileURL,
-                    skipsSummary: recordingSkipsSummary
-                )
+                runPipelineInBackground(fileURL: fileURL)
                 diagnosticLog.info("録画停止成功 fileURL=\(fileURL.path)")
             } catch {
                 isRecording = false
@@ -389,10 +417,7 @@ final class MenuBarViewModel: ObservableObject {
                 diagnosticLog.warning(
                     "録画ストリームが予期せず停止 fileURL=\(fileURL.path)"
                 )
-                runPipelineInBackground(
-                    fileURL: fileURL,
-                    skipsSummary: recordingSkipsSummary
-                )
+                runPipelineInBackground(fileURL: fileURL)
             } catch {
                 recordingDestinationURL = nil
                 errorMessage = error.localizedDescription
@@ -409,13 +434,19 @@ final class MenuBarViewModel: ObservableObject {
         }
     }
 
+    private static var canUseUserNotifications: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+    }
+
     /// 通知の送信権限をリクエストする（アプリ起動時に呼ぶ）
     func requestNotificationPermission() {
+        guard Self.canUseUserNotifications else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     /// 要約完了時にローカル通知を送信する
     private func sendCompletionNotification(title: String, hasSummary: Bool) {
+        guard Self.canUseUserNotifications else { return }
         let content = UNMutableNotificationContent()
         if hasSummary {
             content.title = "会議の要約が完了しました"
@@ -434,22 +465,26 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private func sendMaximumDurationNotification() {
-        let content = UNMutableNotificationContent()
-        content.title = "5時間の上限に達しました"
-        content.body = recordingSkipsSummary
-            ? "録画を自動終了しています。完了後に文字起こしを開始します。"
-            : "録画を自動終了しています。完了後に文字起こしと要約を開始します。"
-        content.sound = .default
-        let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
+        guard Self.canUseUserNotifications else { return }
+        Task {
+            let currentSkipsSummary = await settings.skipsSummary
+            let content = UNMutableNotificationContent()
+            content.title = "5時間の上限に達しました"
+            content.body = currentSkipsSummary
+                ? "録画を自動終了しています。完了後に文字起こしを開始します。"
+                : "録画を自動終了しています。完了後に文字起こしと要約を開始します。"
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: UUID().uuidString,
+                content: content,
+                trigger: nil
+            )
+            try? await UNUserNotificationCenter.current().add(request)
+        }
     }
 
     /// パイプライン処理をバックグラウンドで実行する。新しい録画の開始に影響されない独立した Task として動かす。
-    private func runPipelineInBackground(fileURL: URL, skipsSummary: Bool) {
+    private func runPipelineInBackground(fileURL: URL) {
         let jobID = UUID()
         let createdAt = Date()
         let job = PipelineJob(
@@ -461,11 +496,19 @@ final class MenuBarViewModel: ObservableObject {
         )
         pipelineJobs.insert(job, at: 0)
         trimFinishedPipelineJobs()
-        diagnosticLog.info("録画後パイプライン開始 fileURL=\(fileURL.path)")
         let runID = jobCoordinator.beginNewJob(id: jobID)
         let task = Task { [weak self] in
             guard let self else { return }
             do {
+                let currentSkipsSummary = await settings.skipsSummary
+                skipsSummary = currentSkipsSummary
+                updatePipelineJobSkipsSummary(
+                    id: jobID,
+                    skipsSummary: currentSkipsSummary
+                )
+                diagnosticLog.info(
+                    "録画後パイプライン開始 fileURL=\(fileURL.path) skipsSummary=\(currentSkipsSummary)"
+                )
                 guard let outputDirectory = await settings.outputDirectoryURL,
                       let whisperModelID = await settings.selectedWhisperModelID else {
                     throw PipelineJobPreparationError.settingsUnavailable
@@ -473,7 +516,7 @@ final class MenuBarViewModel: ObservableObject {
                 let summaryProvider = await settings.summaryProvider
                 let summaryModelID = await settings.selectedSummaryModelID ?? ""
                 let acpConfig = await settings.acpSummaryConfiguration
-                if !skipsSummary {
+                if !currentSkipsSummary {
                     switch summaryProvider {
                     case .ollama:
                         if summaryModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -506,7 +549,7 @@ final class MenuBarViewModel: ObservableObject {
                     state: .waiting,
                     stateUpdatedAt: createdAt,
                     detail: nil,
-                    skipsSummary: skipsSummary,
+                    skipsSummary: currentSkipsSummary,
                     summaryProvider: summaryProvider.rawValue,
                     acpCommand: summaryProvider == .acp ? acpConfig.command : nil,
                     acpArguments: summaryProvider == .acp ? acpConfig.arguments : nil,
@@ -628,14 +671,51 @@ final class MenuBarViewModel: ObservableObject {
 
     /// 失敗したジョブを再開待ちへ戻して実行し直す。
     /// 作業領域のチェックポイントが残っていれば、完了済みの文字起こしは再利用して未完了の工程から続ける。
+    /// 通常録画ジョブでは現在の要約設定を反映する。
     func retryPipelineJob(id: UUID) {
-        guard let job = jobCoordinator.retry(id: id) else { return }
+        guard var job = jobCoordinator.retry(id: id) else { return }
         if let historyItemID = job.historyItemID {
             resummarizingHistoryIDs.insert(historyItemID)
         }
         updatePipelineJob(id: id, status: .waiting)
         diagnosticLog.info("失敗した録画後ジョブを再実行 jobID=\(id.uuidString)")
         Task {
+            if !job.isResummarize {
+                let currentSkipsSummary = await settings.skipsSummary
+                if currentSkipsSummary {
+                    job.skipsSummary = true
+                } else {
+                    let provider = await settings.summaryProvider
+                    let summaryModelID = await settings.selectedSummaryModelID ?? ""
+                    let acpConfig = await settings.acpSummaryConfiguration
+                    job = PersistedPipelineJob(
+                        id: job.id,
+                        createdAt: job.createdAt,
+                        recordingDate: job.recordingDate,
+                        recordingPath: job.recordingPath,
+                        outputDirectoryPath: job.outputDirectoryPath,
+                        outputDirectoryBookmark: job.outputDirectoryBookmark,
+                        whisperModelID: job.whisperModelID,
+                        summaryModelID: summaryModelID,
+                        state: job.state,
+                        stateUpdatedAt: job.stateUpdatedAt,
+                        detail: job.detail,
+                        resummarizeTranscriptPath: job.resummarizeTranscriptPath,
+                        resummarizePreviousSummaryPath: job.resummarizePreviousSummaryPath,
+                        historyItemID: job.historyItemID,
+                        skipsSummary: false,
+                        summaryProvider: provider.rawValue,
+                        acpCommand: provider == .acp ? acpConfig.command : nil,
+                        acpArguments: provider == .acp ? acpConfig.arguments : nil,
+                        acpModelID: provider == .acp ? acpConfig.modelID : nil
+                    )
+                }
+                retriedJobOverrides[job.id] = job
+                updatePipelineJobSkipsSummary(
+                    id: job.id,
+                    skipsSummary: currentSkipsSummary
+                )
+            }
             try? await pipelineJobStore.upsert(job)
             startPersistedPipelineJob(id: job.id)
         }
@@ -647,11 +727,15 @@ final class MenuBarViewModel: ObservableObject {
         hasRestoredPipelineJobs = true
         Task {
             do {
+                let currentSkipsSummary = await settings.skipsSummary
                 var restored = try await pipelineJobStore.loadAll()
                 for index in restored.indices where restored[index].state.isActive {
                     restored[index].state = .waiting
                     restored[index].stateUpdatedAt = Date()
                     restored[index].detail = nil
+                    if !restored[index].isResummarize, currentSkipsSummary {
+                        restored[index].skipsSummary = true
+                    }
                     try await pipelineJobStore.upsert(restored[index])
                 }
                 jobCoordinator.restore(restored)
@@ -747,9 +831,10 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private func executePipelineJob(
-        _ job: PersistedPipelineJob,
+        _ persistedJob: PersistedPipelineJob,
         run runID: PipelineJobCoordinator<PersistedPipelineJob>.RunID
     ) async {
+        let job = retriedJobOverrides[persistedJob.id] ?? persistedJob
         let outputDirectory = job.resolveOutputDirectoryURL()
         let isAccessing = outputDirectory.startAccessingSecurityScopedResource()
         defer {
@@ -778,6 +863,11 @@ final class MenuBarViewModel: ObservableObject {
                     await self?.updatePipelineJob(id: job.id, progress: progress)
                 }
             } else {
+                let currentSkipsSummary = await settings.skipsSummary
+                let effectiveSkipsSummary = (job.skipsSummary ?? false) || currentSkipsSummary
+                if effectiveSkipsSummary {
+                    updatePipelineJobSkipsSummary(id: job.id, skipsSummary: true)
+                }
                 let request = PipelineRequest(
                     id: job.id,
                     fileURL: job.recordingURL,
@@ -785,23 +875,34 @@ final class MenuBarViewModel: ObservableObject {
                     recordingDate: job.recordingDate,
                     whisperModelID: job.whisperModelID,
                     summaryModelID: job.summaryModelID,
-                    skipsSummary: job.skipsSummary ?? false,
-                    summaryTarget: job.resolvedSummaryTarget
+                    skipsSummary: effectiveSkipsSummary,
+                    summaryTarget: job.resolvedSummaryTarget,
+                    shouldSkipSummary: { [settings] in
+                        await settings.skipsSummary
+                    }
                 )
                 result = try await pipeline.processRecording(
                     request: request
                 ) { [weak self] progress in
-                    await self?.updatePipelineJob(id: job.id, progress: progress)
+                    guard let self else { return }
+                    if case .saving = progress, await self.settings.skipsSummary {
+                        await self.updatePipelineJobSkipsSummary(id: job.id, skipsSummary: true)
+                    }
+                    await self.updatePipelineJob(id: job.id, progress: progress)
                 }
             }
             await persistRecordingHistory(job: job, result: result)
             if let historyItemID = job.historyItemID {
                 resummarizingHistoryIDs.remove(historyItemID)
             }
-            if let finishedJob = jobCoordinator.runFinished(
+            retriedJobOverrides[job.id] = nil
+            if var finishedJob = jobCoordinator.runFinished(
                 runID,
                 outcome: .succeeded(detail: result.meetingTitle)
             ) {
+                if !job.isResummarize {
+                    finishedJob.skipsSummary = result.summaryURL == nil
+                }
                 try? await pipelineJobStore.upsert(finishedJob)
             }
             updatePipelineJob(
@@ -870,6 +971,14 @@ final class MenuBarViewModel: ObservableObject {
         pipelineJobs[index].status = status
         pipelineJobs[index].statusUpdatedAt = Date()
         trimFinishedPipelineJobs()
+    }
+
+    private func updatePipelineJobSkipsSummary(
+        id: PipelineJob.ID,
+        skipsSummary: Bool
+    ) {
+        guard let index = pipelineJobs.firstIndex(where: { $0.id == id }) else { return }
+        pipelineJobs[index].skipsSummary = skipsSummary
     }
 
     private static func makePipelineJob(
@@ -950,14 +1059,18 @@ final class MenuBarViewModel: ObservableObject {
         }
     }
 
+    func refreshSettingsState() async {
+        isOutputDirectorySet = await settings.outputDirectoryURL != nil
+        await refreshWhisperModelAvailability()
+        await refreshSummaryModelSelection()
+    }
+
     /// ステータスメニュー表示時に、録画対象のディスプレイ・ウィンドウ一覧を取得する
     func loadShareableContent() {
         Task {
             isLoadingContent = true
             defer { isLoadingContent = false }
-            isOutputDirectorySet = await settings.outputDirectoryURL != nil
-            await refreshWhisperModelAvailability()
-            await refreshSummaryModelSelection()
+            await refreshSettingsState()
             loadRecordingHistory()
 
             guard CGPreflightScreenCaptureAccess() else {

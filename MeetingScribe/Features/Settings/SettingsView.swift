@@ -267,11 +267,11 @@ private struct ModelSettingsTab: View {
 
             Section("要約（LLM）") {
                 Toggle(
-                    "要約を作成しない",
+                    "要約を作成する",
                     isOn: Binding(
-                        get: { viewModel.skipsSummary },
-                        set: { value in
-                            Task { await viewModel.setSkipsSummary(value) }
+                        get: { viewModel.isSummaryEnabled },
+                        set: { isEnabled in
+                            viewModel.updateSummaryEnabled(isEnabled)
                         }
                     )
                 )

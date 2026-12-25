@@ -44,6 +44,11 @@ final class SettingsViewModel: ObservableObject {
         ElevenLabsScribe.isCloudModel(selectedWhisperModelID)
     }
 
+    /// 「要約を作成する」トグル用の肯定表現（保存キー `skipsSummary` の反転）。
+    var isSummaryEnabled: Bool {
+        !skipsSummary
+    }
+
     var acpConfiguration: ACPSummaryConfiguration {
         ACPSummaryConfiguration(
             command: acpCommand,
@@ -56,24 +61,38 @@ final class SettingsViewModel: ObservableObject {
     private let whisperModelStore: WhisperModelStoreProtocol
     private let summaryService: SummaryServiceProtocol
     private let acpSummaryService: ACPSummaryService
+    private let notificationCenter: NotificationCenter
     private var acpEditGeneration: UInt64 = 0
+    private var skipsSummaryEditGeneration: UInt64 = 0
     private var acpConnectionTestToken: UInt64 = 0
     private var acpPersistenceTask: Task<Void, Never>?
+    private var skipsSummaryPersistenceTask: Task<Void, Never>?
     private var acpConnectionTestTask: Task<Void, Never>?
+    private var settingsObserverCancellable: AnyCancellable?
 
     init(
         settings: SettingsServiceProtocol? = nil,
         whisperModelStore: WhisperModelStoreProtocol,
         summaryService: SummaryServiceProtocol? = nil,
-        acpSummaryService: ACPSummaryService = ACPSummaryService()
+        acpSummaryService: ACPSummaryService = ACPSummaryService(),
+        notificationCenter: NotificationCenter = .default
     ) {
-        self.settings = settings ?? SettingsService()
+        self.settings = settings ?? SettingsService(notificationCenter: notificationCenter)
         self.whisperModelStore = whisperModelStore
         self.summaryService = summaryService ?? SummaryService()
         self.acpSummaryService = acpSummaryService
+        self.notificationCenter = notificationCenter
+        self.settingsObserverCancellable = notificationCenter
+            .publisher(for: .meetingScribeSettingsDidChange)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.syncSkipsSummaryFromSettings()
+                }
+            }
     }
 
     func load() async {
+        let skipsGenerationBeforeLoad = skipsSummaryEditGeneration
         if let url = await settings.outputDirectoryURL {
             outputDirectoryPath = url.path
         } else {
@@ -86,7 +105,11 @@ final class SettingsViewModel: ObservableObject {
         acpCommand = await settings.acpCommand
         acpArguments = await settings.acpArguments
         acpModelID = await settings.acpModelID
-        skipsSummary = await settings.skipsSummary
+        let loadedSkipsSummary = await settings.skipsSummary
+        if skipsSummaryPersistenceTask == nil,
+           skipsSummaryEditGeneration == skipsGenerationBeforeLoad {
+            skipsSummary = loadedSkipsSummary
+        }
         microphoneRecordingPreference =
             await settings.microphoneRecordingPreference
         if #available(macOS 13.0, *) {
@@ -269,13 +292,48 @@ final class SettingsViewModel: ObservableObject {
         acpConnectionTestErrorMessage = nil
     }
 
-    func setSkipsSummary(_ value: Bool) async {
+    func updateSummaryEnabled(_ enabled: Bool) {
+        updateSkipsSummary(!enabled)
+    }
+
+    func setSummaryEnabled(_ enabled: Bool) async {
+        await setSkipsSummary(!enabled)
+    }
+
+    func updateSkipsSummary(_ value: Bool) {
         if value {
             cancelACPConnectionTest()
             clearACPConnectionTestStatus()
         }
-        await settings.setSkipsSummary(value)
         skipsSummary = value
+        skipsSummaryEditGeneration &+= 1
+        let previous = skipsSummaryPersistenceTask
+        let generation = skipsSummaryEditGeneration
+        skipsSummaryPersistenceTask = Task { [weak self, settings] in
+            await previous?.value
+            await settings.setSkipsSummary(value)
+            await MainActor.run {
+                if self?.skipsSummaryEditGeneration == generation {
+                    self?.skipsSummaryPersistenceTask = nil
+                }
+            }
+        }
+    }
+
+    func setSkipsSummary(_ value: Bool) async {
+        updateSkipsSummary(value)
+        await skipsSummaryPersistenceTask?.value
+    }
+
+    private func syncSkipsSummaryFromSettings() async {
+        guard skipsSummaryPersistenceTask == nil else { return }
+        let generationBeforeRead = skipsSummaryEditGeneration
+        let latest = await settings.skipsSummary
+        guard skipsSummaryEditGeneration == generationBeforeRead,
+              skipsSummaryPersistenceTask == nil else { return }
+        if skipsSummary != latest {
+            skipsSummary = latest
+        }
     }
 
     func setMicrophoneRecordingPreference(

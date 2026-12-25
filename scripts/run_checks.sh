@@ -44,7 +44,7 @@ PIPELINE_SOURCES=(
 )
 
 CHECK_NAMES=(
-  app_data_paths pipeline_job_store recording_history_store skip_summary privacy_scrubber acp_summary
+  app_data_paths pipeline_job_store recording_history_store skip_summary summary_toggle_paths privacy_scrubber acp_summary
   initial_setup_helpers settings_window_layout
   resummarize long_summary_input summary_input ollama_reconnect
   video_summary long_audio_extraction window_close_signal
@@ -92,6 +92,17 @@ sources_for() {
       )
       ;;
     skip_summary | resummarize | video_summary | acp_summary) SOURCES=("${PIPELINE_SOURCES[@]}") ;;
+    summary_toggle_paths)
+      SOURCES=(
+        "${PIPELINE_SOURCES[@]}"
+        MeetingScribe/Domain/Pipeline/PipelineJobCoordinator.swift
+        MeetingScribe/Domain/History/RecordingHistoryStore.swift
+        MeetingScribe/Services/RecordingService.swift
+        MeetingScribe/Services/SettingsService.swift
+        MeetingScribe/Features/Settings/SettingsViewModel.swift
+        MeetingScribe/Features/MenuBar/MenuBarViewModel.swift
+      )
+      ;;
     long_summary_input | summary_input | ollama_reconnect) SOURCES=("${SUMMARY_SOURCES[@]}") ;;
     long_audio_extraction)
       SOURCES=(
@@ -138,6 +149,7 @@ run_check app_data_paths
 run_check pipeline_job_store
 run_check recording_history_store
 run_check skip_summary --no-ollama
+run_check summary_toggle_paths
 run_check privacy_scrubber
 run_check acp_summary
 run_check initial_setup_helpers

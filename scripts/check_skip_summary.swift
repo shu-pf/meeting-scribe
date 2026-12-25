@@ -84,6 +84,81 @@ private enum SkipSummaryCheck {
                 "保存先に想定外のファイルがあります: \(afterSkip)"
             )
             print("PASS: 要約なしで保存 files=\(afterSkip)")
+
+            // ACP 設定が入っていても skipsSummary: true なら要約を呼ばない
+            let acpJobID = UUID()
+            let acpRoot = fileManager.temporaryDirectory
+                .appendingPathComponent("MeetingScribe-skip-acp-\(UUID().uuidString)", isDirectory: true)
+            try fileManager.createDirectory(at: acpRoot, withIntermediateDirectories: true)
+            let acpRecordingURL = acpRoot.appendingPathComponent("recording_acp_skip.mp4")
+            try Data("dummy acp recording".utf8).write(to: acpRecordingURL)
+            defer {
+                try? fileManager.removeItem(at: acpRoot)
+                if let workDirectory = try? PipelineWorkspace.workDirectory(for: acpJobID) {
+                    try? fileManager.removeItem(at: workDirectory)
+                }
+            }
+            print("Checking processRecording(skipsSummary: true, summaryTarget: .acp)")
+            let acpSkipped = try await pipeline.processRecording(
+                request: PipelineRequest(
+                    id: acpJobID,
+                    fileURL: acpRecordingURL,
+                    outputDirectoryURL: acpRoot,
+                    recordingDate: recordingDate,
+                    whisperModelID: "unused",
+                    summaryModelID: "",
+                    skipsSummary: true,
+                    summaryTarget: .acp(
+                        ACPSummaryConfiguration(
+                            command: "/usr/bin/false",
+                            arguments: [],
+                            modelID: ""
+                        )
+                    )
+                )
+            ) { progress in
+                if case .summarizing = progress {
+                    fputs("FAIL: ACP 要約なしのジョブが要約工程へ進みました\n", stderr)
+                    exit(1)
+                }
+            }
+            try require(acpSkipped.summaryURL == nil, "ACP 要約なしなのに要約URLが返りました")
+            print("PASS: ACP 設定ありでも skipsSummary=true で要約スキップ")
+
+            // 文字起こし中に shouldSkipSummary が true を返した場合も要約をスキップする
+            let midJobID = UUID()
+            let midRoot = fileManager.temporaryDirectory
+                .appendingPathComponent("MeetingScribe-skip-mid-\(UUID().uuidString)", isDirectory: true)
+            try fileManager.createDirectory(at: midRoot, withIntermediateDirectories: true)
+            let midRecordingURL = midRoot.appendingPathComponent("recording_mid_skip.mp4")
+            try Data("dummy mid recording".utf8).write(to: midRecordingURL)
+            defer {
+                try? fileManager.removeItem(at: midRoot)
+                if let workDirectory = try? PipelineWorkspace.workDirectory(for: midJobID) {
+                    try? fileManager.removeItem(at: workDirectory)
+                }
+            }
+            print("Checking processRecording(skipsSummary: false, shouldSkipSummary: true)")
+            let midSkipped = try await pipeline.processRecording(
+                request: PipelineRequest(
+                    id: midJobID,
+                    fileURL: midRecordingURL,
+                    outputDirectoryURL: midRoot,
+                    recordingDate: recordingDate,
+                    whisperModelID: "unused",
+                    summaryModelID: "gemma4:12b",
+                    skipsSummary: false,
+                    shouldSkipSummary: { true }
+                )
+            ) { progress in
+                if case .summarizing = progress {
+                    fputs("FAIL: 文字起こし中に要約オフになったのに要約工程へ進みました\n", stderr)
+                    exit(1)
+                }
+            }
+            try require(midSkipped.summaryURL == nil, "文字起こし中要約オフなのに要約URLが返りました")
+            print("PASS: 文字起こし中に要約オフへ切り替えた場合も要約スキップ")
+
             guard usesOllama else { return }
 
             print("Checking resummarize from the skipped recording: model=\(modelID)")
