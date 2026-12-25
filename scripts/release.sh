@@ -104,6 +104,13 @@ if ! grep -q "<sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>"
   echo "Error: docs/appcast.xml does not contain $VERSION."
   exit 1
 fi
+# generate_appcast は署名鍵がアプリの SUPublicEDKey と一致しなくても成功終了し得る。
+# 公開前に今回の版の enclosure に EdDSA 署名があることを確認する。
+SIGNED_ENCLOSURES="$(xmllint --xpath "count(//*[local-name()='item'][*[local-name()='shortVersionString' and text()='$VERSION']]/enclosure[@*[local-name()='edSignature']])" docs/appcast.xml)"
+if [[ "$SIGNED_ENCLOSURES" == "0" ]]; then
+  echo "Error: docs/appcast.xml does not contain a signed enclosure for $VERSION."
+  exit 1
+fi
 DMG_SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 
 echo ""

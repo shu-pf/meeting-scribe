@@ -3,11 +3,11 @@
 # Also downloads the Silero VAD model to MeetingScribe/Resources/.
 # Run from the repository root: ./scripts/build_whisper.sh
 
-set -e
+set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-WHISPER_CPP_VERSION="v1.9.5"
+WHISPER_CPP_VERSION="v1.9.6"
 WHISPER_DIR="${WHISPER_CPP_DIR:-$REPO_ROOT/whisper.cpp}"
 OUTPUT_BINARY="$REPO_ROOT/MeetingScribe/Resources/whisper"
 VAD_MODEL_NAME="ggml-silero-v6.2.0.bin"
@@ -46,18 +46,28 @@ OUTPUT_DIR="$(dirname "$OUTPUT_BINARY")"
 mkdir -p "$OUTPUT_DIR"
 cp -f build/bin/whisper-cli "$OUTPUT_BINARY"
 
-# libwhisper.1.dylib と、その依存である libggml 系 dylib をすべてコピー
-# 注: build 内の *.0.dylib はシンボリックリンクなので -type f にしない。cp -fL で実体をコピーする。
-for name in libwhisper.1.dylib libggml.0.dylib libggml-base.0.dylib libggml-cpu.0.dylib libggml-blas.0.dylib libggml-metal.0.dylib; do
-  f="$(find build -name "$name" 2>/dev/null | head -1)"
-  if [[ -n "$f" && -e "$f" ]]; then
-    cp -fL "$f" "$OUTPUT_DIR/"
-    echo "Copied $name to $OUTPUT_DIR"
+# ggml 1.0 では dylib の major が 0 から 1 に変わる。旧版をバンドルへ残さない。
+rm -f "$OUTPUT_DIR"/libggml*.0.dylib
+# build 内の *.1.dylib はシンボリックリンクなので -type f にしない。cp -fL で実体をコピーする。
+for name in libwhisper.1.dylib libggml.1.dylib libggml-base.1.dylib libggml-cpu.1.dylib libggml-blas.1.dylib libggml-metal.1.dylib; do
+  f="$(find build -name "$name" -print -quit)"
+  if [[ -z "$f" || ! -e "$f" ]]; then
+    echo "Missing required dylib: $name" >&2
+    exit 1
   fi
+  cp -fL "$f" "$OUTPUT_DIR/"
+  # ビルド端末固有の絶対パスを消し、同じ Resources に置いた依存 dylib を解決する。
+  if otool -l "$OUTPUT_DIR/$name" | grep -Fq "path $WHISPER_DIR/build/bin ("; then
+    install_name_tool -delete_rpath "$WHISPER_DIR/build/bin" "$OUTPUT_DIR/$name"
+  fi
+  install_name_tool -add_rpath "@loader_path" "$OUTPUT_DIR/$name"
+  echo "Copied $name to $OUTPUT_DIR"
 done
 
-# .app 内の Contents/Resources で実行されても dylib を読めるよう、@executable_path を rpath に追加
-# （ビルド時の絶対パス rpath は別マシンやクリーン後に無効になるため）
+# .app 内の Contents/Resources で実行されても dylib を読めるよう、絶対パスを消して相対 rpath を追加。
+if otool -l "$OUTPUT_BINARY" | grep -Fq "path $WHISPER_DIR/build/bin ("; then
+  install_name_tool -delete_rpath "$WHISPER_DIR/build/bin" "$OUTPUT_BINARY"
+fi
 install_name_tool -add_rpath "@executable_path" "$OUTPUT_BINARY"
 echo "Added @executable_path rpath to whisper binary"
 
