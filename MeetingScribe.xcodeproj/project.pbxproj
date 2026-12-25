@@ -150,22 +150,22 @@
 			inputFileListPaths = (
 			);
 			inputPaths = (
-				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml.0.dylib",
-				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml-base.0.dylib",
-				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml-blas.0.dylib",
-				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml-cpu.0.dylib",
-				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml-metal.0.dylib",
+				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml.1.dylib",
+				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml-base.1.dylib",
+				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml-blas.1.dylib",
+				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml-cpu.1.dylib",
+				"$(PROJECT_DIR)/MeetingScribe/Resources/libggml-metal.1.dylib",
 				"$(PROJECT_DIR)/MeetingScribe/Resources/libwhisper.1.dylib",
 			);
 			name = "Copy Whisper to Resources";
 			outputFileListPaths = (
 			);
 			outputPaths = (
-				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml.0.dylib",
-				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml-base.0.dylib",
-				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml-blas.0.dylib",
-				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml-cpu.0.dylib",
-				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml-metal.0.dylib",
+				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml.1.dylib",
+				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml-base.1.dylib",
+				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml-blas.1.dylib",
+				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml-cpu.1.dylib",
+				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libggml-metal.1.dylib",
 				"$(BUILT_PRODUCTS_DIR)/$(WRAPPER_NAME)/Contents/Resources/libwhisper.1.dylib",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -439,7 +439,7 @@
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.10.1;
+				minimumVersion = 2.11.1;
 			};
 		};
 		B03D86202F6E5D6000F51F43 /* XCRemoteSwiftPackageReference "sentry-cocoa" */ = {
