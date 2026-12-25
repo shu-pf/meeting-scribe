@@ -6,6 +6,26 @@
 import SwiftUI
 import AppKit
 
+private enum SettingsTab: Hashable {
+    case recording
+    case models
+    case general
+    case information
+
+    var fallbackContentHeight: CGFloat {
+        switch self {
+        case .recording:
+            240
+        case .models:
+            360
+        case .general:
+            220
+        case .information:
+            480
+        }
+    }
+}
+
 @MainActor
 struct SettingsView: View {
     @StateObject private var viewModel = SettingsViewModel(
@@ -13,27 +33,60 @@ struct SettingsView: View {
         summaryService: SummaryService()
     )
     @State private var whisperDownloader = WhisperModelDownloader()
+    @State private var selectedTab: SettingsTab = .recording
+    @State private var tabHeights: [SettingsTab: CGFloat] = [:]
     private let settings = SettingsService()
 
+    private var currentContentHeight: CGFloat {
+        let measured = tabHeights[selectedTab] ?? selectedTab.fallbackContentHeight
+        return SettingsWindowMetrics.clampedSettingsContentHeight(for: measured)
+    }
+
     var body: some View {
-        TabView {
-            Tab("録画", systemImage: "record.circle") {
-                RecordingSettingsTab(viewModel: viewModel)
+        TabView(selection: $selectedTab) {
+            Tab("録画", systemImage: "record.circle", value: SettingsTab.recording) {
+                RecordingSettingsTab(
+                    viewModel: viewModel,
+                    isActive: selectedTab == .recording,
+                    onHeightChange: { height in
+                        tabHeights[.recording] = height
+                    }
+                )
             }
 
-            Tab("AIモデル", systemImage: "brain") {
-                ModelSettingsTab(viewModel: viewModel)
+            Tab("AIモデル", systemImage: "brain", value: SettingsTab.models) {
+                ModelSettingsTab(
+                    viewModel: viewModel,
+                    isActive: selectedTab == .models,
+                    onHeightChange: { height in
+                        tabHeights[.models] = height
+                    }
+                )
             }
 
-            Tab("起動・更新", systemImage: "arrow.triangle.2.circlepath") {
-                GeneralSettingsTab(viewModel: viewModel)
+            Tab("起動・更新", systemImage: "arrow.triangle.2.circlepath", value: SettingsTab.general) {
+                GeneralSettingsTab(
+                    viewModel: viewModel,
+                    isActive: selectedTab == .general,
+                    onHeightChange: { height in
+                        tabHeights[.general] = height
+                    }
+                )
             }
 
-            Tab("ログ・情報", systemImage: "doc.text.magnifyingglass") {
-                InformationSettingsTab()
+            Tab("ログ・情報", systemImage: "doc.text.magnifyingglass", value: SettingsTab.information) {
+                InformationSettingsTab(
+                    isActive: selectedTab == .information,
+                    onHeightChange: { height in
+                        tabHeights[.information] = height
+                    }
+                )
             }
         }
-        .frame(minWidth: 460, minHeight: 480)
+        .frame(
+            width: SettingsWindowMetrics.settingsWidth,
+            height: currentContentHeight
+        )
         .task {
             await viewModel.load()
             if await settings.hasSeenFirstLaunchGuidance,
@@ -60,11 +113,45 @@ struct SettingsView: View {
 }
 
 @MainActor
-private struct RecordingSettingsTab: View {
-    @ObservedObject var viewModel: SettingsViewModel
+private struct SettingsTabForm<Content: View>: View {
+    let isActive: Bool
+    let onHeightChange: (CGFloat) -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var measuredHeight: CGFloat = 0
 
     var body: some View {
-        Form {
+        ScrollView {
+            Form {
+                content()
+            }
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                ceil(proxy.size.height)
+            } action: { newHeight in
+                guard newHeight > 0 else { return }
+                measuredHeight = newHeight
+                onHeightChange(newHeight)
+            }
+        }
+        .scrollDisabled(!SettingsWindowMetrics.shouldEnableScroll(for: measuredHeight))
+        .onChange(of: isActive) { _, active in
+            if active, measuredHeight > 0 {
+                onHeightChange(measuredHeight)
+            }
+        }
+    }
+}
+
+@MainActor
+private struct RecordingSettingsTab: View {
+    @ObservedObject var viewModel: SettingsViewModel
+    let isActive: Bool
+    let onHeightChange: (CGFloat) -> Void
+
+    var body: some View {
+        SettingsTabForm(isActive: isActive, onHeightChange: onHeightChange) {
             Section("出力") {
                 HStack {
                     TextField("出力フォルダ", text: $viewModel.outputDirectoryPath)
@@ -104,7 +191,6 @@ private struct RecordingSettingsTab: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 
     private func openOutputFolderPicker() {
@@ -122,9 +208,11 @@ private struct RecordingSettingsTab: View {
 @MainActor
 private struct ModelSettingsTab: View {
     @ObservedObject var viewModel: SettingsViewModel
+    let isActive: Bool
+    let onHeightChange: (CGFloat) -> Void
 
     var body: some View {
-        Form {
+        SettingsTabForm(isActive: isActive, onHeightChange: onHeightChange) {
             Section("文字起こし") {
                 Picker(
                     "モデル",
@@ -340,7 +428,6 @@ private struct ModelSettingsTab: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -348,9 +435,11 @@ private struct ModelSettingsTab: View {
 private struct GeneralSettingsTab: View {
     @EnvironmentObject private var checkForUpdatesViewModel: CheckForUpdatesViewModel
     @ObservedObject var viewModel: SettingsViewModel
+    let isActive: Bool
+    let onHeightChange: (CGFloat) -> Void
 
     var body: some View {
-        Form {
+        SettingsTabForm(isActive: isActive, onHeightChange: onHeightChange) {
             Section("起動") {
                 Toggle(
                     "ログイン時に起動",
@@ -378,16 +467,17 @@ private struct GeneralSettingsTab: View {
                 .disabled(!checkForUpdatesViewModel.canCheckForUpdates)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
 @MainActor
 private struct InformationSettingsTab: View {
     @State private var sendsErrorReports = CrashReporter.isEnabled
+    let isActive: Bool
+    let onHeightChange: (CGFloat) -> Void
 
     var body: some View {
-        Form {
+        SettingsTabForm(isActive: isActive, onHeightChange: onHeightChange) {
             if CrashReporter.isAvailable {
                 Section("エラーの自動送信") {
                     Toggle("クラッシュとエラーを開発者に送信", isOn: $sendsErrorReports)
@@ -434,7 +524,6 @@ private struct InformationSettingsTab: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 
     private var appVersion: String {

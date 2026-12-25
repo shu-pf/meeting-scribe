@@ -54,7 +54,10 @@ struct FirstLaunchGuidanceView: View {
                 }
             )
         }
-        .frame(width: 680, height: 590)
+        .frame(
+            width: SettingsWindowMetrics.initialSetupSize.width,
+            height: SettingsWindowMetrics.initialSetupSize.height
+        )
         .task {
             await viewModel.load()
         }

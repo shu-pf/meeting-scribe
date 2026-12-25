@@ -45,7 +45,7 @@ PIPELINE_SOURCES=(
 
 CHECK_NAMES=(
   app_data_paths pipeline_job_store recording_history_store skip_summary summary_toggle_paths privacy_scrubber acp_summary
-  initial_setup_helpers
+  initial_setup_helpers settings_window_layout
   resummarize long_summary_input summary_input ollama_reconnect
   video_summary long_audio_extraction window_close_signal
 )
@@ -76,6 +76,7 @@ sources_for() {
       )
       ;;
     privacy_scrubber) SOURCES=(MeetingScribe/Services/PrivacyScrubber.swift) ;;
+    settings_window_layout) SOURCES=(MeetingScribe/Features/Settings/SettingsWindowLayout.swift) ;;
     initial_setup_helpers)
       SOURCES=(
         MeetingScribe/Features/Settings/ErrorReportingDisclosure.swift
@@ -152,6 +153,7 @@ run_check summary_toggle_paths
 run_check privacy_scrubber
 run_check acp_summary
 run_check initial_setup_helpers
+run_check settings_window_layout
 
 # specs/*.fsl から生成した照合テストを、録画後ジョブの PipelineJobCoordinator と初回セットアップの InitialSetupFlow に対して実行する
 echo "== spec_conformance"

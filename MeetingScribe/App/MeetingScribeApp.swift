@@ -80,7 +80,7 @@ struct MeetingScribeApp: App {
                 .environmentObject(checkForUpdatesViewModel)
         }
         .windowStyle(.automatic)
-        .defaultSize(width: 480, height: 540)
+        .windowResizability(.contentSize)
         .commandsRemoved()
     }
 }
