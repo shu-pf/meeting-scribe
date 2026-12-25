@@ -33,7 +33,7 @@ flowchart TD
 
     SelectTarget --> WhisperCheck{"選択済みWhisperモデルの<br/>実ファイルがあるか<br/>(Scribe v2選択時はAPIキーがあるか)"}
     WhisperCheck -- No --> WhisperGuide["録画を無効化し<br/>モデルのダウンロードまたは<br/>APIキー保存を案内"]
-    WhisperCheck -- Yes --> SummaryModelCheck{"要約設定が有効か<br/>(Ollamaモデル / ACPコマンド)<br/>または「要約を作成しない」か"}
+    WhisperCheck -- Yes --> SummaryModelCheck{"要約設定が有効か<br/>(Ollamaモデル / ACPコマンド)<br/>または「要約を作成する」がオフか"}
     SummaryModelCheck -- No --> SummaryModelGuide["録画を無効化し<br/>要約モデルまたはACP設定を案内"]
     SummaryModelCheck -- Yes --> MicPreference{"マイク設定"}
     MicPreference -- 毎回確認 --> MicDialog["自分の声を含めるか確認"]
@@ -81,10 +81,10 @@ flowchart TD
     Pipeline --> PersistJob["ジョブ・モデル・保存先Bookmarkを<br/>Application Supportへ永続化"]
     PersistJob --> Transcribe["音声抽出<br/>Whisper (またはScribe v2) で<br/>日本語文字起こし<br/>（WhisperはVADで無音区間を除外）"]
     Transcribe --> Transcript["文字起こしチェックポイントと<br/>Markdownを保存"]
-    Transcript --> SkipCheck{"ジョブの<br/>「要約を作成しない」"}
-    SkipCheck -- オン --> SaveWithoutSummary["録画・文字起こしを<br/>日時＋ID先頭8桁の名前で保存"]
+    Transcript --> SkipCheck{"ジョブまたは最新設定で<br/>「要約を作成する」がオフか"}
+    SkipCheck -- オフ --> SaveWithoutSummary["録画・文字起こしを<br/>日時＋ID先頭8桁の名前で保存"]
     SaveWithoutSummary --> Notify
-    SkipCheck -- オフ --> SummaryBackend{"ジョブの要約エンジン"}
+    SkipCheck -- オン --> SummaryBackend{"ジョブの要約エンジン"}
     SummaryBackend -- Ollama --> OllamaReady{"Ollamaが応答するか"}
     OllamaReady -- No --> OllamaWait["最大3分待つ"]
     OllamaWait --> OllamaReady
@@ -120,16 +120,16 @@ flowchart TD
 2. 録画・文字起こし・要約の完成ファイルを置く保存先の選択
 3. 必須の画面収録権限と、任意のマイク権限の確認
 4. 推奨文字起こしモデル `large-v3-turbo` のダウンロードと選択
-5. 要約方法の選択。「Ollama（ローカル）」「ACP エージェント」「要約なし」の3択から選ぶ。Ollama選択時は起動確認と推奨モデルのダウンロード・選択を行う。ACP選択時はプリセット（Claude Code / Codex / Gemini CLI / OpenCode）またはカスタムコマンドを設定し、その場で接続テストできる。「要約なし」を選ぶと設定の「要約を作成しない」をオンにして次へ進む
+5. 要約方法の選択。「Ollama（ローカル）」「ACP エージェント」「要約なし」の3択から選ぶ。Ollama選択時は起動確認と推奨モデルのダウンロード・選択を行う。ACP選択時はプリセット（Claude Code / Codex / Gemini CLI / OpenCode）またはカスタムコマンドを設定し、その場で接続テストできる。「要約なし」を選ぶと設定の「要約を作成する」をオフ（内部キー `skipsSummary = true`）にして次へ進む
 6. 設定内容の確認とセットアップ完了
 
 Whisperモデルは製品版と開発版で共有する `~/Library/Application Support/MeetingScribe/WhisperModels/` 配下へ保存します。要約モデルはOllamaの `POST /api/pull` をストリーミングで呼び出し、進捗を画面へ表示します。Ollamaの起動と導入済みモデルは `GET /api/tags` で確認します。Ollama本体がない場合は公式ダウンロード、Applicationsへの導入、初回起動を番号付きで案内します。インストール済みでAPIが停止している場合は、セットアップ画面からOllamaを起動できます。モデル取得時にOllamaから更新要求が返った場合は、英語のAPIエラーをそのまま表示せず、最新版の導入手順と公式ダウンロードへのリンクを日本語で表示します。
 
 手順の進め方と設定への書き込みの判断は `InitialSetupFlow` に集めています。
 
-- 完了の操作では、保存先フォルダ・画面収録権限・文字起こしモデル・要約モデル（または「要約を作成しない」）をその場で読み直します。欠けていれば完了せず、欠けている最初のステップへ戻します。途中で再起動して保存済みのステップから再開した場合も、この確認を通ります。
+- 完了の操作では、保存先フォルダ・画面収録権限・文字起こしモデル・要約モデル（または要約なし）をその場で読み直します。欠けていれば完了せず、欠けている最初のステップへ戻します。途中で再起動して保存済みのステップから再開した場合も、この確認を通ります。
 - おすすめの文字起こしモデルのファイルが既にあれば、それを選びます。Debug版と配布版はモデルの置き場所を共有し、設定は共有しないので、ファイルだけ先にあることがあります。
-- 「要約を作成しない」を選んだあとでも、おすすめの要約モデルが見つかるか取得できたら、そのモデルを選んで要約をオンに戻します。
+- 「要約なし」を選んだあとでも、おすすめの要約モデルが見つかるか取得できたら、そのモデルを選んで要約をオンに戻します（初回セットアップで明示的に「要約なし」または「ACP」を選択中の背景確認では上書きしません）。
 - モデルのダウンロードは `InitialSetupDownloads` がアプリで1つずつ持ちます。設定ウィンドウを閉じても続き、開き直した画面は同じダウンロードの進み具合を表示し、2本目を始めません。終わったときのモデルの選択は、画面が閉じていても反映します。
 - ステップの移動は画面上で即座に確定し、UserDefaultsへの書き込みは判断した順に1つずつ反映します。
 
@@ -161,7 +161,7 @@ sequenceDiagram
         User->>UI: 含める / 含めない
     end
     VM->>LOG: 録画開始操作とincludeMicrophone
-    VM->>VM: Whisper実ファイルと、要約設定（Ollama / ACP）または「要約を作成しない」を再確認
+    VM->>VM: Whisper実ファイルと、要約設定（Ollama / ACP）または「要約を作成する」オフを再確認
     VM->>FS: InProgress/<UUID>.partial.mp4 を準備
     VM->>RS: startRecording(stagingURL, includeMicrophone, ...)
     RS->>SC: 共有可能コンテンツ取得・ストリーム開始
@@ -197,12 +197,12 @@ sequenceDiagram
     WH-->>PL: 文字起こし本文
     PL->>FS: 文字起こしMarkdownを保存
 
-    alt 「要約を作成しない」がオフ
+    alt 「要約を作成する」がオン
         PL->>OL: 日本語要約を要求
         OL-->>PL: 会議タイトル・要約本文
         PL->>FS: 要約Markdownを保存
         PL->>FS: 録画を日時＋会議名の完成名へ移動
-    else 「要約を作成しない」がオン
+    else 「要約を作成する」がオフ
         PL->>FS: 録画・文字起こしを日時＋ID先頭8桁の名前へ移動
     end
     PL-->>VM: PipelineResult
@@ -217,7 +217,7 @@ sequenceDiagram
 | 起動 | `MeetingScribeApp`、`FirstLaunchTriggerView` | メニューバー常駐、Sparkle開始、未完了なら初回必須セットアップを表示、通知権限要求 |
 | 初回設定 | `FirstLaunchGuidanceView`、`InitialSetupViewModel`、`InitialSetupFlow` | 保存先・必須の画面収録権限・任意のマイク権限を確認し、推奨Whisperモデルと要約設定（OllamaのGemma 4 / ACPエージェント / 要約なし）が整うまで完了を許可しない |
 | 対象選択 | `MenuBarViewModel.loadShareableContent()` | 画面・ウィンドウ一覧の取得とUI用モデルへの変換 |
-| 録画開始前 | `MenuBarViewModel.startRecording()` | マイク設定を解決し、選択済みWhisperモデルの実ファイル、選択済み要約設定（OllamaモデルまたはACPコマンド。「要約を作成しない」がオンなら不要）、保存先、必要な権限を確認して作業ファイルのURLを準備。「要約を作成しない」の値を録画単位で保持 |
+| 録画開始前 | `MenuBarViewModel.startRecording()` | マイク設定を解決し、選択済みWhisperモデルの実ファイル、選択済み要約設定（OllamaモデルまたはACPコマンド。「要約を作成する」がオフなら不要）、保存先、必要な権限を確認して作業ファイルのURLを準備 |
 | 録画開始 | `RecordingService.startRecording()` | マイク選択に応じたキャプチャフィルタ、解像度、SCStream、AVAssetWriterの構築 |
 | 録画中 | `RecordingStreamOutput` | 映像とシステム音声、選択時のみマイク音声のタイムスタンプ補正、H.264/AAC書き込み |
 | ウィンドウ監視 | `RecordingService.pollWindowExistence()` | ScreenCaptureKit終了通知が来ない場合のフォールバックとして、2秒間隔で対象ウィンドウの存在を確認。別Spaceのウィンドウも存在対象に含める |
@@ -225,7 +225,7 @@ sequenceDiagram
 | 録画停止 | `RecordingService.stopRecording()` | キャプチャ停止、キューのドレイン、Writerの正常終了 |
 | 予期しない停止 | `RecordingStreamDelegate`、`handleStreamStoppedUnexpectedly()` | システム側停止やウィンドウ閉鎖時にも録画ファイルを可能な限り確定 |
 | 録画ファイル確定 | `MenuBarViewModel.finalizeRecording()` | 消えた保存先を再作成し、Application Supportの作業ファイルを設定済み保存先へ移動 |
-| 後処理 | `RecordingPipeline.processRecording()` | 全音声トラックの合成、Whisper文字起こし、OllamaまたはACPエージェントによる日本語要約（ジョブの「要約を作成しない」がオンなら省略）、チェックポイント、録画・Markdownの完成名への移動・保存 |
+| 後処理 | `RecordingPipeline.processRecording()` | 全音声トラックの合成、Whisper文字起こし、OllamaまたはACPエージェントによる日本語要約（「要約を作成する」がオフなら省略）、チェックポイント、録画・Markdownの完成名への移動・保存 |
 | 要約の作成・やり直し | `RecordingPipeline.resummarize()`、`MenuBarViewModel.resummarize()` | 録画履歴の保存済み文字起こしから要約を作成（要約なしの録画）またはやり直し、既存ファイル名の日時部分を保ったまま会議名へ付け替え |
 | 後処理の復旧 | `PipelineJobStore`、`PipelineJobCoordinator`、`MenuBarViewModel` | ジョブと保存先Bookmarkを永続化し、スリープ・終了・クラッシュ後に未完了フェーズから再開 |
 | 録画履歴 | `RecordingHistoryStore`、`MenuBarViewModel` | 録画ごとの履歴JSONとファイルBookmarkをApplication Supportへ永続化し、保存先変更後も過去の録画を表示 |
@@ -281,9 +281,9 @@ Debug:   ~/Library/Application Support/MeetingScribe-Dev/RecordingHistory/
 
 ## 録画後パイプライン
 
-作業ファイルを設定済み保存先へ移動できた時点で、UI上の新しい録画操作を妨げない独立した `Task` による後処理を開始します。録画開始前に選択済みWhisperモデルの実ファイルと、選択済み要約モデルを必須とします。設定の「要約を作成しない」がオンの録画だけは要約モデルを必須とせず、要約を省略します。存在しない `default` モデルへのフォールバックは行いません。
+作業ファイルを設定済み保存先へ移動できた時点で、UI上の新しい録画操作を妨げない独立した `Task` による後処理を開始します。録画開始前に選択済みWhisperモデルの実ファイルと、選択済み要約設定（OllamaモデルまたはACPコマンド）を必須とします。設定の「要約を作成する」がオフ（`skipsSummary = true`）の録画だけは要約設定を必須とせず、要約を省略します。存在しない `default` モデルへのフォールバックは行いません。
 
-ジョブは開始前に `PipelineJobStore` へ保存します。保存内容はジョブID、録画パス、録画日時、録画時点で選択されていたWhisper/Ollamaモデル、要約方式（Ollama/ACP）とACPコマンド・引数・任意モデルID、録画開始時の「要約を作成しない」の値、保存先パスとSecurity-Scoped Bookmark、現在フェーズとフェーズ更新時刻です。設定が後から変更されても、未完了ジョブは録画時点のモデル・要約方式・要約の有無・保存先で再開します。「要約を作成しない」や要約方式の値を持たない旧バージョンのジョブはOllamaで要約します。
+ジョブは開始前に `PipelineJobStore` へ保存します。保存内容はジョブID、録画パス、録画日時、録画終了時点で選択されていたWhisper/Ollamaモデル、要約方式（Ollama/ACP）とACPコマンド・引数・任意モデルID、要約スキップ設定（`skipsSummary`）、保存先パスとSecurity-Scoped Bookmark、現在フェーズとフェーズ更新時刻です。録画中に「要約を作成する」を切り替えた場合も録画終了時に最新設定を読み取り、文字起こし完了直前や起動時リカバリ・失敗ジョブ再実行でも要約オフ設定を反映します。一方で要約オフで保存されたジョブは、後から要約をオンへ戻して再起動しても要約を実行しません。「要約スキップ」や要約方式の値を持たない旧バージョンのジョブは、現在設定が要約オフでなければOllamaで要約します。
 
 ```text
 Release: ~/Library/Application Support/MeetingScribe/PipelineJobs/
@@ -301,7 +301,7 @@ Debug:   ~/Library/Application Support/MeetingScribe-Dev/PipelineJobs/
 2. 録画の全音声トラック（システム音声、選択時のみマイク音声）をモノラルへ合成し、WAVをストリーミング抽出
 3. 選択済みモデルでWhisper CLIを `-l ja -mc 0 --vad -vm <同梱のggml-silero-v6.2.0.bin>` として実行し、日本語で文字起こし。無音区間はSilero VADでWhisperへ渡さず、前の区間の文字をプロンプトへ引き継がない
 4. 文字起こし本文をチェックポイントへ保存し、固有ジョブID付きの文字起こしMarkdownも先に保存
-   - ジョブの「要約を作成しない」がオンなら、録画と文字起こしを `<日時>_<ジョブID先頭8桁>` の名前で保存して10へ進む。要約ファイルは作らない
+   - ジョブまたは最新設定で「要約を作成する」がオフなら、録画と文字起こしを `<日時>_<ジョブID先頭8桁>` の名前で保存して10へ進む。要約ファイルは作らない
 5. 要約エンジンに応じて要約を実行
    - **Ollama**: `/api/show` からモデル固有のコンテキスト長を取得し、安全な入力長を超える場合は部分要約・段階的統合を経て最終要約
    - **ACP エージェント**: `ACPSummaryService` がログインシェル `PATH`（センチネル抽出）と標準パスからコマンドを解決し、独立プロセスグループと空の隔離一時ディレクトリ（`cwd`）で stdio JSON-RPC 2.0 により `initialize`（`fs`/`terminal` 無効）→ `session/new` →（必要時 `session/set_config_option` / `session/set_model`）→ `session/prompt` を実行。`session/update` の `agent_message_chunk`（text）だけを連結し、`session/request_permission` は `reject_once` / `reject_always`（未提示時のみ `cancelled`）で自動拒否、未対応クライアント要求には `-32601` を返す。通常長は1回で処理し、150KB（UTF-8）超の長文は既存の階層分割・統合へフォールバックする

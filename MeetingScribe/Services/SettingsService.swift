@@ -82,8 +82,28 @@ extension SettingsServiceProtocol {
     }
 }
 
+extension Notification.Name {
+    /// `SettingsService` が設定値を保存したときに送る通知。
+    nonisolated static let meetingScribeSettingsDidChange = Notification.Name(
+        "com.shu-pf.MeetingScribe.settingsDidChange"
+    )
+}
+
 final class SettingsService: SettingsServiceProtocol {
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let notificationCenter: NotificationCenter
+
+    init(
+        defaults: UserDefaults = .standard,
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.defaults = defaults
+        self.notificationCenter = notificationCenter
+    }
+
+    private func notifySettingsChanged() {
+        notificationCenter.post(name: .meetingScribeSettingsDidChange, object: nil)
+    }
 
     private enum Keys {
         static let outputDirectoryPath = "outputDirectoryPath"
@@ -132,10 +152,12 @@ final class SettingsService: SettingsServiceProtocol {
         guard let url = url else {
             defaults.removeObject(forKey: Keys.outputDirectoryPath)
             defaults.removeObject(forKey: Keys.outputDirectoryBookmark)
+            notifySettingsChanged()
             return
         }
         defaults.set(url.path, forKey: Keys.outputDirectoryPath)
         try? persistOutputDirectoryBookmark(url: url)
+        notifySettingsChanged()
     }
 
     private func persistOutputDirectoryBookmark(url: URL) throws {
@@ -154,6 +176,7 @@ final class SettingsService: SettingsServiceProtocol {
     func setSelectedWhisperModelID(_ id: String?) async {
         if let id = id { defaults.set(id, forKey: Keys.selectedWhisperModelID) }
         else { defaults.removeObject(forKey: Keys.selectedWhisperModelID) }
+        notifySettingsChanged()
     }
 
     var selectedSummaryModelID: String? {
@@ -163,6 +186,7 @@ final class SettingsService: SettingsServiceProtocol {
     func setSelectedSummaryModelID(_ id: String?) async {
         if let id = id { defaults.set(id, forKey: Keys.selectedSummaryModelID) }
         else { defaults.removeObject(forKey: Keys.selectedSummaryModelID) }
+        notifySettingsChanged()
     }
 
     var summaryProvider: SummaryProvider {
@@ -177,6 +201,7 @@ final class SettingsService: SettingsServiceProtocol {
 
     func setSummaryProvider(_ provider: SummaryProvider) async {
         defaults.set(provider.rawValue, forKey: Keys.summaryProvider)
+        notifySettingsChanged()
     }
 
     var acpAgentPreset: ACPAgentPreset {
@@ -191,6 +216,7 @@ final class SettingsService: SettingsServiceProtocol {
 
     func setACPAgentPreset(_ preset: ACPAgentPreset) async {
         defaults.set(preset.rawValue, forKey: Keys.acpAgentPreset)
+        notifySettingsChanged()
     }
 
     var acpCommand: String {
@@ -204,6 +230,7 @@ final class SettingsService: SettingsServiceProtocol {
 
     func setACPCommand(_ command: String) async {
         defaults.set(command, forKey: Keys.acpCommand)
+        notifySettingsChanged()
     }
 
     var acpArguments: String {
@@ -217,6 +244,7 @@ final class SettingsService: SettingsServiceProtocol {
 
     func setACPArguments(_ arguments: String) async {
         defaults.set(arguments, forKey: Keys.acpArguments)
+        notifySettingsChanged()
     }
 
     var acpModelID: String {
@@ -227,6 +255,7 @@ final class SettingsService: SettingsServiceProtocol {
 
     func setACPModelID(_ modelID: String) async {
         defaults.set(modelID, forKey: Keys.acpModelID)
+        notifySettingsChanged()
     }
 
     var skipsSummary: Bool {
@@ -235,6 +264,7 @@ final class SettingsService: SettingsServiceProtocol {
 
     func setSkipsSummary(_ value: Bool) async {
         defaults.set(value, forKey: Keys.skipsSummary)
+        notifySettingsChanged()
     }
 
     var launchAtLogin: Bool {
@@ -243,6 +273,7 @@ final class SettingsService: SettingsServiceProtocol {
 
     func setLaunchAtLogin(_ enabled: Bool) async {
         defaults.set(enabled, forKey: Keys.launchAtLogin)
+        notifySettingsChanged()
     }
 
     static var hasSeenFirstLaunchGuidanceSynchronously: Bool {
@@ -284,5 +315,6 @@ final class SettingsService: SettingsServiceProtocol {
             preference.rawValue,
             forKey: Keys.microphoneRecordingPreference
         )
+        notifySettingsChanged()
     }
 }

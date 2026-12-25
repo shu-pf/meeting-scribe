@@ -24,6 +24,9 @@ struct PipelineRequest: Sendable {
     let summaryModelID: String
     /// true のとき要約を作らず、録画と文字起こしだけを保存する
     let skipsSummary: Bool
+    /// 要約工程の直前に最新の要約オフ設定を再確認する任意のフック。
+    /// 文字起こし中にユーザーが要約をオフへ変更した場合も要約をスキップするために使う。
+    let shouldSkipSummary: (@Sendable () async -> Bool)?
     /// 要約バックエンド設定。未指定の旧呼び出しは Ollama として扱う。
     let summaryTarget: SummaryTarget?
 
@@ -35,7 +38,8 @@ struct PipelineRequest: Sendable {
         whisperModelID: String,
         summaryModelID: String,
         skipsSummary: Bool,
-        summaryTarget: SummaryTarget? = nil
+        summaryTarget: SummaryTarget? = nil,
+        shouldSkipSummary: (@Sendable () async -> Bool)? = nil
     ) {
         self.id = id
         self.fileURL = fileURL
@@ -45,6 +49,7 @@ struct PipelineRequest: Sendable {
         self.summaryModelID = summaryModelID
         self.skipsSummary = skipsSummary
         self.summaryTarget = summaryTarget
+        self.shouldSkipSummary = shouldSkipSummary
     }
 
     var resolvedSummaryTarget: SummaryTarget {
@@ -220,7 +225,16 @@ final class RecordingPipeline: RecordingPipelineProtocol {
         let markdownTranscript = "\(Self.transcriptHeading)\(transcript)"
         try markdownTranscript.write(to: earlyTranscriptURL, atomically: true, encoding: .utf8)
 
+        let shouldSkipSummaryNow: Bool
         if request.skipsSummary {
+            shouldSkipSummaryNow = true
+        } else if let shouldSkipSummary = request.shouldSkipSummary {
+            shouldSkipSummaryNow = await shouldSkipSummary()
+        } else {
+            shouldSkipSummaryNow = false
+        }
+
+        if shouldSkipSummaryNow {
             return try await saveWithoutSummary(
                 request: request,
                 markdownTranscript: markdownTranscript,
