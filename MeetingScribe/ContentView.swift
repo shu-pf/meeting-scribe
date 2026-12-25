@@ -10,7 +10,7 @@ import SwiftUI
 /// 設定ウィンドウのルート。初回起動時は必須セットアップを直接表示し、
 /// 完了後に設定画面へ切り替えることで、セットアップ中の通常終了（⌘Q）と完了直後の最新設定表示を両立する。
 struct ContentView: View {
-    private enum Mode {
+    private enum Mode: Hashable {
         case initialSetup
         case settings
     }
@@ -35,6 +35,7 @@ struct ContentView: View {
                 SettingsView()
             }
         }
+        .background(FixedSizeWindowConfigurator(contentSignature: mode))
         .onAppear {
             NSApp.setActivationPolicy(.regular)
         }
