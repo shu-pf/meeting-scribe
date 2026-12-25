@@ -141,7 +141,11 @@ nonisolated enum CrashReporter {
 
     private static func scrub(_ breadcrumb: Breadcrumb) {
         breadcrumb.message = breadcrumb.message.map(PrivacyScrubber.scrub)
-        breadcrumb.data = breadcrumb.data.map(scrubValues)
+        if let data = breadcrumb.data {
+            for (key, value) in scrubValues(data) {
+                breadcrumb.setData(value: value, key: key)
+            }
+        }
     }
 
     private static func scrub(_ event: Event) -> Event {
